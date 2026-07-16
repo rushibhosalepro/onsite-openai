@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Code2, LoaderCircle, Play, Send, Timer, Workflow } from "lucide-react";
@@ -47,6 +48,7 @@ function CanvasWorkspace({
 }
 
 export function InterviewShell({ interviewId }: { interviewId: string }) {
+  const router = useRouter();
   const [interview, setInterview] = useState<Interview | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [message, setMessage] = useState("");
@@ -88,9 +90,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
   }, [activeRound?.id, activeRound?.startedAt, activeRound?.plannedMinutes]);
   useEffect(() => {
     if (!activeRound?.startedAt) return;
-    const startedAt = new Date(activeRound.startedAt).getTime();
-    const pollAfterPlannedEnd = () => {
-      if (Date.now() - startedAt < activeRound.plannedMinutes * 60_000) return;
+    const refreshActiveRound = () => {
       void api
         .getInterview(interviewId)
         .then((data) => {
@@ -99,7 +99,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
         })
         .catch(() => undefined);
     };
-    const pollTimer = window.setInterval(pollAfterPlannedEnd, 15_000);
+    const pollTimer = window.setInterval(refreshActiveRound, 15_000);
     return () => window.clearInterval(pollTimer);
   }, [activeRound?.id, activeRound?.startedAt, activeRound?.plannedMinutes, interviewId]);
   const countdown = useMemo(
@@ -190,6 +190,18 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       setBusy(false);
     }
   };
+  const finish = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.finishInterview(interviewId);
+      router.push(`/interview/${interviewId}/report`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to finish interview");
+    } finally {
+      setBusy(false);
+    }
+  };
   if (!interview || !workspace)
     return (
       <div className="grid h-screen place-items-center">
@@ -213,6 +225,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
           <span className="hidden text-muted-foreground sm:inline">
             Next: {nextRound ? roundLabel(nextRound.type) : "Report"}
           </span>
+          <Button size="sm" variant="outline" onClick={() => void finish()} disabled={busy}>Finish interview</Button>
         </div>
       </nav>
       <div className="flex min-h-0 flex-1">

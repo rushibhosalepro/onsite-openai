@@ -5,6 +5,7 @@ import { requireOpenAiApiKey } from "../config";
 import { ApiError } from "../lib/http";
 import { interviewRepository, type CreateInterviewData, type RoundContext } from "../repositories/interviewRepository";
 import { runCode } from "./codeRunner";
+import { createFinalReport } from "./reporter";
 
 function elapsedMinutes(context: RoundContext) {
   if (!context.round.startedAt) return 0;
@@ -39,18 +40,42 @@ async function activateCoding(interviewId: string, hrContext: RoundContext, repo
 
 async function forceTransitionIfTimedOut(interviewId: string) {
   const context = await interviewRepository.getActiveRoundContext(interviewId);
-  if (!context || context.round.type !== RoundType.hr) return false;
+  if (!context) return false;
   const hardCapMinutes = context.round.plannedMinutes + Math.max(2, context.round.plannedMinutes * 0.4);
   if (elapsedMinutes(context) < hardCapMinutes) return false;
-  await activateCoding(interviewId, context, {
-    summary: "The HR round reached its hard time cap before the interviewer requested completion.",
+  const report = {
+    summary: `The ${context.round.type} round reached its hard time cap before the interviewer requested completion.`,
     strengths: [],
     concerns: [],
-  });
+  };
+  if (context.round.type === RoundType.hr) {
+    const next = await interviewRepository.get(interviewId).then((interview) => interview?.rounds.find((round) => round.position === context.round.position + 1));
+    if (next?.type === RoundType.coding) await activateCoding(interviewId, context, report);
+    else await interviewRepository.completeRoundAndActivateNext({ interviewId, roundId: context.round.id, report, briefing: report.summary });
+  } else {
+    await interviewRepository.completeRoundAndActivateNext({ interviewId, roundId: context.round.id, report, briefing: report.summary });
+  }
   return true;
 }
 
 export const orchestrator = {
+  async finishInterview(interviewId: string) {
+    const context = await interviewRepository.getActiveRoundContext(interviewId);
+    if (context) await interviewRepository.forceCompleteActiveRound(interviewId, { summary: `The ${context.round.type} round was ended by the candidate.`, strengths: [], concerns: [] });
+    const interview = await interviewRepository.getForReport(interviewId);
+    if (!interview) throw new ApiError(404, "Interview not found");
+    const completedRounds = interview.rounds.filter((round) => round.status === "completed");
+    const attendedRounds = completedRounds.filter((round) => round.messages.some((message) => message.role === "candidate"));
+    const report = await createFinalReport({
+      candidateName: interview.candidateName,
+      targetRole: interview.targetRole,
+      company: interview.company,
+      skippedRounds: completedRounds.filter((round) => !attendedRounds.includes(round)).map((round) => round.type),
+      rounds: attendedRounds.map((round) => ({ type: round.type, report: round.report ?? { summary: "No structured round report was available.", strengths: [], concerns: [] }, messages: round.messages })),
+    });
+    await interviewRepository.saveFinalReport(interviewId, report);
+    return report;
+  },
   async createInterview(data: CreateInterviewData) {
     requireOpenAiApiKey();
     const interview = await interviewRepository.create(data);

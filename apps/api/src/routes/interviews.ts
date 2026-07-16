@@ -47,6 +47,9 @@ interviewsRouter.get("/:id", async (request, response) =>
 interviewsRouter.post("/:id/advance-round", async (request, response) =>
   response.json(await orchestrator.advanceRound(request.params.id)),
 );
+interviewsRouter.post("/:id/end", async (request, response) =>
+  response.json(await orchestrator.finishInterview(request.params.id)),
+);
 interviewsRouter.post("/:id/messages", async (request, response) => {
   const content = String(request.body?.content ?? "").trim();
   if (!content) throw new ApiError(400, "A message is required.");

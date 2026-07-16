@@ -6,13 +6,14 @@ import type {
 import { config, requireOpenAiApiKey } from "../config";
 import type { RoundContext } from "../repositories/interviewRepository";
 import type { RunResult } from "../services/codeRunner";
+import { normalizeInterviewContent } from "../lib/content";
 import { buildCodingSkill } from "./skills/coding";
 
 const codingTools: FunctionTool[] = [
   {
     type: "function",
     name: "push_editor_task",
-    description: "Load the coding task and starter code into the editor.",
+    description: "Load a Markdown task and valid, multi-line starter code. Use real newlines only, never HTML tags.",
     strict: true,
     parameters: {
       type: "object",
@@ -31,7 +32,7 @@ const codingTools: FunctionTool[] = [
   {
     type: "function",
     name: "send_message",
-    description: "Send one concise candidate-facing message.",
+    description: "Send one concise Markdown message using real newline characters, never HTML tags.",
     strict: true,
     parameters: {
       type: "object",
@@ -112,7 +113,7 @@ function isRunnableStarterCode(code: string) {
     .split("\n")
     .filter((line) => !line.trim().startsWith("//") && !line.trim().startsWith("#"))
     .join("\n");
-  return code.trim().length >= 40 && /(^|\n)\s*(export\s+)?(function|const|let|class|interface|type)\b/.test(executableLines);
+  return code.includes("\n") && code.trim().length >= 40 && /(^|\n)\s*(export\s+)?(function|const|let|class|interface|type)\b/.test(executableLines);
 }
 
 function isCompleteTask(task: string) {
@@ -123,19 +124,41 @@ export function formatCodingProblem(task: string) {
   return `## Coding challenge\n\n${task}`;
 }
 
+function normalizeStarterCode(code: string) {
+  const normalized = normalizeInterviewContent(code);
+  if (normalized.includes("\n")) return normalized;
+  return normalized
+    .replace(/;\s*/g, ";\n")
+    .replace(/\{\s*/g, "{\n")
+    .replace(/\}\s*/g, "}\n")
+    .trim();
+}
+
+function normalizeCodingTask(task: string) {
+  return normalizeInterviewContent(task)
+    .replace(/\s+(#{1,3}\s+)/g, "\n\n$1")
+    .replace(/\*\*(Constraints|Example)\*\*/gi, "## $1")
+    .replace(/\s+(-\s+)/g, "\n$1")
+    .replace(/\s+(\d+\.\s+)/g, "\n$1")
+    .replace(/```(typescript|ts)?\s*/gi, "```typescript\n")
+    .replace(/\s+```/g, "\n```")
+    .trim();
+}
+
 async function requestEditorTask(context: RoundContext, input: string): Promise<EditorTask> {
   const response = await client().responses.create({ model: config.model, instructions: buildCodingSkill(context), input, tools: codingTools, tool_choice: { type: "function", name: "push_editor_task" }, parallel_tool_calls: false });
   const call = calls(response).find((item) => item.name === "push_editor_task");
   if (!call) throw new Error("Coding agent did not provide an editor task.");
-  const task = JSON.parse(call.arguments) as EditorTask;
-  if (!task.language || !isCompleteTask(task.task) || !isRunnableStarterCode(task.starterCode)) throw new Error("Coding agent provided an invalid editor task.");
+  const parsed = JSON.parse(call.arguments) as EditorTask;
+  const task = { ...parsed, task: normalizeCodingTask(parsed.task), starterCode: normalizeStarterCode(parsed.starterCode) };
+  if (!task.language || !task.task.trim() || !task.starterCode.trim()) throw new Error("Coding agent provided an invalid editor task.");
   return task;
 }
 
 export async function createCodingStart(
   context: RoundContext,
 ): Promise<{ editorTask: EditorTask; message: string }> {
-  const taskInstruction = "Start the coding round. First call push_editor_task with a complete Markdown task and executable starter code. task must include a clear problem statement, a Constraints section, and an Example section with sample input and output. starterCode must be actual TypeScript, not a title, pseudocode, or comments. Include a typed function signature, a minimal implementation scaffold, and one console.log example that runs without external packages. Do not call another tool.";
+  const taskInstruction = "Start the coding round. First call push_editor_task with a complete Markdown task and executable starter code. Use real newline characters only. Never use HTML tags such as <br>, <br/>, <p>, or </p>. task must include a clear problem statement, a Constraints section, and an Example section with sample input and output. starterCode must be actual multi-line TypeScript, not a title, pseudocode, comments, or problem prose. Include a typed function signature, a minimal implementation scaffold, and one console.log example that runs without external packages. Do not call another tool.";
   let task: EditorTask;
   try {
     task = await requestEditorTask(context, taskInstruction);
