@@ -29,10 +29,11 @@ const hrTools: FunctionTool[] = [
       type: "object",
       properties: {
         summary: { type: "string" },
+        scores: { type: "object", properties: { communication: { type: "integer", minimum: 1, maximum: 5 }, motivation_and_fit: { type: "integer", minimum: 1, maximum: 5 }, behavioral_evidence: { type: "integer", minimum: 1, maximum: 5 }, self_awareness: { type: "integer", minimum: 1, maximum: 5 } }, required: ["communication", "motivation_and_fit", "behavioral_evidence", "self_awareness"], additionalProperties: false },
         strengths: { type: "array", items: { type: "string" } },
         concerns: { type: "array", items: { type: "string" } },
       },
-      required: ["summary", "strengths", "concerns"],
+      required: ["summary", "scores", "strengths", "concerns"],
       additionalProperties: false,
     },
   },
@@ -40,7 +41,7 @@ const hrTools: FunctionTool[] = [
 
 export type AgentEndRound = {
   kind: "end_round";
-  report: { summary: string; strengths: string[]; concerns: string[] };
+  report: { summary: string; scores: Record<string, number>; strengths: string[]; concerns: string[] };
 };
 export type AgentMessage = { kind: "message"; content: string };
 
@@ -66,8 +67,9 @@ async function runHrAgent(context: HrRoundContext, instruction: string): Promise
   if (!call) throw new Error("HR agent did not call a tool.");
   const args = JSON.parse(call.arguments) as Record<string, unknown>;
   if (call.name === "end_round") {
-    if (typeof args.summary !== "string" || !Array.isArray(args.strengths) || !Array.isArray(args.concerns)) throw new Error("HR agent returned an invalid round report.");
-    return { kind: "end_round", report: { summary: args.summary, strengths: args.strengths.filter((item): item is string => typeof item === "string"), concerns: args.concerns.filter((item): item is string => typeof item === "string") } };
+    const dimensions = ["communication", "motivation_and_fit", "behavioral_evidence", "self_awareness"];
+    if (typeof args.summary !== "string" || !Array.isArray(args.strengths) || !Array.isArray(args.concerns) || typeof args.scores !== "object" || !args.scores || Object.keys(args.scores as object).join(",") !== dimensions.join(",") || !dimensions.every((key) => Number.isInteger((args.scores as Record<string, unknown>)[key]))) throw new Error("HR agent returned an invalid round report.");
+    return { kind: "end_round", report: { summary: args.summary, scores: args.scores as Record<string, number>, strengths: args.strengths.filter((item): item is string => typeof item === "string"), concerns: args.concerns.filter((item): item is string => typeof item === "string") } };
   }
   if (call.name !== "send_message" || typeof args.content !== "string" || !args.content.trim()) throw new Error("HR agent returned an invalid message.");
   return { kind: "message", content: args.content.trim() };

@@ -74,6 +74,7 @@ const codingTools: FunctionTool[] = [
       additionalProperties: false,
     },
   },
+  { type: "function", name: "end_round", description: "End the Coding round with the required scored report.", strict: true, parameters: { type: "object", properties: { summary: { type: "string" }, scores: { type: "object", properties: { problem_solving: { type: "integer", minimum: 1, maximum: 5 }, correctness: { type: "integer", minimum: 1, maximum: 5 }, code_quality: { type: "integer", minimum: 1, maximum: 5 }, complexity_analysis: { type: "integer", minimum: 1, maximum: 5 }, communication: { type: "integer", minimum: 1, maximum: 5 } }, required: ["problem_solving", "correctness", "code_quality", "complexity_analysis", "communication"], additionalProperties: false }, strengths: { type: "array", items: { type: "string" } }, concerns: { type: "array", items: { type: "string" } } }, required: ["summary", "scores", "strengths", "concerns"], additionalProperties: false } },
 ];
 
 type ToolCall = ResponseFunctionToolCall;
@@ -91,6 +92,7 @@ export type CodingTurn = {
     language: string;
     tests: string;
   };
+  endReport?: { summary: string; scores: Record<string, number>; strengths: string[]; concerns: string[] };
 };
 function client() {
   return new OpenAI({
@@ -226,6 +228,7 @@ export async function createCodingReply(
   }
   if (call.name === "read_workspace") throw new Error("Coding agent repeatedly requested the workspace without responding.");
   const args = JSON.parse(call.arguments) as Record<string, unknown>;
+  if (call.name === "end_round" && typeof args.summary === "string" && typeof args.scores === "object" && args.scores && Array.isArray(args.strengths) && Array.isArray(args.concerns)) return { endReport: { summary: args.summary, scores: args.scores as Record<string, number>, strengths: args.strengths.filter((x): x is string => typeof x === "string"), concerns: args.concerns.filter((x): x is string => typeof x === "string") } };
   if (call.name === "send_message" && typeof args.content === "string")
     return { message: args.content.trim() };
   if (
