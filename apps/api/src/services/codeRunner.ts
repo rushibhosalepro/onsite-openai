@@ -11,13 +11,27 @@ export type RunResult = {
   timedOut?: boolean;
 };
 
-export async function runJavaScript(code: string): Promise<RunResult> {
+type SupportedLanguage = "javascript" | "typescript" | "python";
+
+function normalizeLanguage(language: string | undefined): SupportedLanguage {
+  if (language === "python") return "python";
+  if (language === "javascript") return "javascript";
+  return "typescript";
+}
+
+export async function runCode(
+  code: string,
+  language?: string,
+): Promise<RunResult> {
   const startedAt = Date.now();
   const directory = join(tmpdir(), `onsite-${crypto.randomUUID()}`);
-  const file = join(directory, "solution.js");
+  const runtimeLanguage = normalizeLanguage(language);
+  const extension = runtimeLanguage === "python" ? "py" : runtimeLanguage === "typescript" ? "ts" : "js";
+  const file = join(directory, `solution.${extension}`);
   await mkdir(directory, { recursive: true });
   await Bun.write(file, code);
-  const child = Bun.spawn([process.execPath, file], {
+  const command = runtimeLanguage === "python" ? ["python", file] : [process.execPath, file];
+  const child = Bun.spawn(command, {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "" },

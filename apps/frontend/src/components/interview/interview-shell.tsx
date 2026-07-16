@@ -1,6 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
 import { Code2, LoaderCircle, Play, Send, Timer, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { api, type Interview, type Workspace } from "@/lib/api";
@@ -85,6 +86,22 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [activeRound?.id, activeRound?.startedAt, activeRound?.plannedMinutes]);
+  useEffect(() => {
+    if (!activeRound?.startedAt) return;
+    const startedAt = new Date(activeRound.startedAt).getTime();
+    const pollAfterPlannedEnd = () => {
+      if (Date.now() - startedAt < activeRound.plannedMinutes * 60_000) return;
+      void api
+        .getInterview(interviewId)
+        .then((data) => {
+          setInterview(data);
+          setWorkspace(data.workspace);
+        })
+        .catch(() => undefined);
+    };
+    const pollTimer = window.setInterval(pollAfterPlannedEnd, 15_000);
+    return () => window.clearInterval(pollTimer);
+  }, [activeRound?.id, activeRound?.startedAt, activeRound?.plannedMinutes, interviewId]);
   const countdown = useMemo(
     () =>
       `${Math.floor(seconds / 60)
@@ -140,7 +157,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     try {
       const result = await api.sendMessage(interviewId, message.trim());
       setInterview((current) =>
-        current ? { ...current, messages: result.messages } : current,
+        current
+          ? { ...current, messages: result.messages, rounds: result.rounds }
+          : current,
       );
       setWorkspace(result.workspace);
       setMessage("");
@@ -157,7 +176,11 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     setBusy(true);
     try {
       await flushCodeWorkspace();
-      const lastRun = await api.runCode(interviewId, workspace.editorCode);
+      const lastRun = await api.runCode(
+        interviewId,
+        workspace.editorCode,
+        workspace.editorLanguage,
+      );
       setWorkspace({ ...workspace, lastRun });
     } catch (error) {
       toast.error(
@@ -201,7 +224,19 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                   className={`rounded-lg p-3 text-sm ${item.role === "candidate" ? "ml-6 bg-primary text-primary-foreground" : "mr-6 bg-muted"}`}
                   key={item.id}
                 >
-                  {item.content}
+                  {item.role === "candidate" ? item.content : (
+                    <ReactMarkdown
+                      components={{
+                        code: ({ children, ...props }) => <code className="rounded bg-background/70 px-1 py-0.5 font-mono text-xs" {...props}>{children}</code>,
+                        pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded bg-background/70 p-2 text-xs">{children}</pre>,
+                        ul: ({ children }) => <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>,
+                        ol: ({ children }) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
+                        p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                      }}
+                    >
+                      {item.content}
+                    </ReactMarkdown>
+                  )}
                 </div>
               ))}
               {!interview.messages.length && (
@@ -245,11 +280,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                 <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
                   <MonacoEditor
                     height="100%"
-                    language={
-                      workspace.editorLanguage === "python"
-                        ? "python"
-                        : "typescript"
-                    }
+                    language={workspace.editorLanguage}
                     theme="vs-dark"
                     value={workspace.editorCode}
                     onChange={(value) =>

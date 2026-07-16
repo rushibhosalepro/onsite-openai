@@ -15,6 +15,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Company_Name,
   Job_description,
@@ -29,18 +30,33 @@ const emptySetup: SetupData = {
   company: Company_Name,
   resume: User_Resume,
   jobDescription: Job_description,
+  rounds: [
+    { type: "hr", minutes: 8 },
+    { type: "coding", minutes: 12 },
+    { type: "system_design", minutes: 10 },
+  ],
 };
+const roundLabels = { hr: "HR", coding: "Coding", system_design: "System Design" };
 export function SetupForm() {
   const router = useRouter();
   const [form, setForm] = useState(emptySetup);
   const [saving, setSaving] = useState(false);
   const update = (field: keyof SetupData, value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
+  const toggleRound = (type: SetupData["rounds"][number]["type"], checked: boolean) => setForm((current) => ({ ...current, rounds: checked ? [...current.rounds, { type, minutes: type === "hr" ? 8 : type === "coding" ? 12 : 10 }] : current.rounds.filter((round) => round.type !== type) }));
+  const updateMinutes = (type: SetupData["rounds"][number]["type"], minutes: number) => setForm((current) => ({ ...current, rounds: current.rounds.map((round) => round.type === type ? { ...round, minutes } : round) }));
+  const totalMinutes = form.rounds.reduce((total, round) => total + round.minutes, 0);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     try {
-      const interview = await api.createInterview(form);
+      const order = ["hr", "coding", "system_design"] as const;
+      const interview = await api.createInterview({
+        ...form,
+        rounds: [...form.rounds].sort(
+          (left, right) => order.indexOf(left.type) - order.indexOf(right.type),
+        ),
+      });
       router.push(`/interview/${interview.id}`);
     } catch (error) {
       toast.error(
@@ -111,7 +127,14 @@ export function SetupForm() {
                 className="min-h-36"
               />
             </Field>
-            <Button className="w-full" type="submit" disabled={saving}>
+            <div className="grid gap-3 rounded-lg border p-4">
+              <div><Label>Rounds</Label><p className="text-sm text-muted-foreground">{form.rounds.length} rounds · {totalMinutes} min total</p></div>
+              {(["hr", "coding", "system_design"] as const).map((type) => {
+                const round = form.rounds.find((item) => item.type === type);
+                return <div className="flex items-center gap-3" key={type}><Checkbox checked={Boolean(round)} onCheckedChange={(checked) => toggleRound(type, checked === true)} id={`round-${type}`} /><Label className="flex-1" htmlFor={`round-${type}`}>{roundLabels[type]}</Label><Input aria-label={`${roundLabels[type]} minutes`} className="w-20" disabled={!round} min={5} max={90} type="number" value={round?.minutes ?? (type === "hr" ? 8 : type === "coding" ? 12 : 10)} onChange={(event) => updateMinutes(type, Math.min(90, Math.max(5, Number(event.target.value) || 5)))} /></div>;
+              })}
+            </div>
+            <Button className="w-full" type="submit" disabled={saving || !form.rounds.length}>
               {saving && <LoaderCircle className="size-4 animate-spin" />}Start
               interview
             </Button>

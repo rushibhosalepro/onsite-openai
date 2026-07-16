@@ -1,62 +1,139 @@
 import { RoundType } from "../../generated/prisma/client";
-import { createHrGreeting, createHrReply } from "../agents/hrAgent";
+import { createCodingReply, createCodingStart, formatCodingProblem, summarizeCodingRun } from "../agents/codingAgent";
+import { createHrGreeting, createHrReply, type AgentEndRound } from "../agents/hrAgent";
 import { requireOpenAiApiKey } from "../config";
 import { ApiError } from "../lib/http";
-import {
-  interviewRepository,
-  type CreateInterviewData,
-} from "../repositories/interviewRepository";
+import { interviewRepository, type CreateInterviewData, type RoundContext } from "../repositories/interviewRepository";
+import { runCode } from "./codeRunner";
+
+function elapsedMinutes(context: RoundContext) {
+  if (!context.round.startedAt) return 0;
+  return (Date.now() - context.round.startedAt.getTime()) / 60_000;
+}
+
+function pacingNote(context: RoundContext) {
+  const elapsed = elapsedMinutes(context);
+  if (elapsed >= context.round.plannedMinutes) return "The planned time has elapsed. Wrap up if objectives are complete.";
+  return elapsed < context.round.plannedMinutes / 2
+    ? "You are still in the first half of this round. Do not end the round yet."
+    : "You may end the round if the core objectives are complete.";
+}
+
+async function startCodingRound(interviewId: string, codingContext: RoundContext) {
+  const start = await createCodingStart(codingContext);
+  await interviewRepository.updateWorkspace(interviewId, {
+    editorLanguage: start.editorTask.language,
+    editorCode: start.editorTask.starterCode,
+  });
+  await interviewRepository.createMessage({ interviewId, roundId: codingContext.round.id, role: "interviewer", content: start.message });
+}
+
+async function activateCoding(interviewId: string, hrContext: RoundContext, report: AgentEndRound["report"]) {
+  const briefing = `HR handoff: ${report.summary} Strengths: ${report.strengths.join(", ") || "not recorded"}. Areas to probe: ${report.concerns.join(", ") || "not recorded"}.`;
+  const transition = await interviewRepository.completeRoundAndActivateNext({ interviewId, roundId: hrContext.round.id, report, briefing });
+  if (!transition?.nextRound || transition.nextRound.type !== RoundType.coding) throw new ApiError(500, "Unable to activate the Coding round.");
+  const codingContext = await interviewRepository.getActiveRoundContext(interviewId);
+  if (!codingContext) throw new ApiError(500, "Unable to load the Coding round.");
+  await startCodingRound(interviewId, codingContext);
+}
+
+async function forceTransitionIfTimedOut(interviewId: string) {
+  const context = await interviewRepository.getActiveRoundContext(interviewId);
+  if (!context || context.round.type !== RoundType.hr) return false;
+  const hardCapMinutes = context.round.plannedMinutes + Math.max(2, context.round.plannedMinutes * 0.4);
+  if (elapsedMinutes(context) < hardCapMinutes) return false;
+  await activateCoding(interviewId, context, {
+    summary: "The HR round reached its hard time cap before the interviewer requested completion.",
+    strengths: [],
+    concerns: [],
+  });
+  return true;
+}
 
 export const orchestrator = {
   async createInterview(data: CreateInterviewData) {
     requireOpenAiApiKey();
     const interview = await interviewRepository.create(data);
-    const context = await interviewRepository.getActiveRoundContext(
-      interview.id,
-    );
-    if (!context || context.round.type !== RoundType.hr)
-      throw new ApiError(500, "Unable to initialize the HR round.");
-    const greeting = await createHrGreeting(context);
-    await interviewRepository.createMessage({
-      interviewId: interview.id,
-      roundId: context.round.id,
-      role: "interviewer",
-      content: greeting,
-    });
+    const context = await interviewRepository.getActiveRoundContext(interview.id);
+    if (!context) throw new ApiError(500, "Unable to initialize an active interview round.");
+    if (context.round.type === RoundType.hr) {
+      const greeting = await createHrGreeting(context);
+      await interviewRepository.createMessage({ interviewId: interview.id, roundId: context.round.id, role: "interviewer", content: greeting });
+    } else if (context.round.type === RoundType.coding) {
+      await startCodingRound(interview.id, context);
+    } else {
+      throw new ApiError(409, "System Design cannot be the first round until that interviewer is implemented.");
+    }
     return interviewRepository.get(interview.id);
   },
 
+  async refreshInterview(interviewId: string) {
+    await forceTransitionIfTimedOut(interviewId);
+    const interview = await interviewRepository.get(interviewId);
+    if (!interview) throw new ApiError(404, "Interview not found");
+    return interview;
+  },
+
+  async advanceRound(interviewId: string) {
+    const context = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!context) throw new ApiError(404, "Interview not found or no active round is available.");
+    if (context.round.type !== RoundType.hr) {
+      throw new ApiError(409, "Only the HR to Coding development transition is available in this build.");
+    }
+    await activateCoding(interviewId, context, {
+      summary: "The HR round was force-ended through the development advance endpoint.",
+      strengths: [],
+      concerns: [],
+    });
+    const interview = await interviewRepository.get(interviewId);
+    if (!interview) throw new ApiError(500, "Unable to reload the interview after advancing the round.");
+    return interview;
+  },
+
   async handleCandidateMessage(interviewId: string, content: string) {
-    const initialContext =
-      await interviewRepository.getActiveRoundContext(interviewId);
-    if (!initialContext)
-      throw new ApiError(
-        404,
-        "Interview not found or no active round is available.",
-      );
-    if (initialContext.round.type !== RoundType.hr)
-      throw new ApiError(409, "Only the HR round is available in this build.");
-    await interviewRepository.createMessage({
-      interviewId,
-      roundId: initialContext.round.id,
-      role: "candidate",
-      content,
-    });
-    const context =
-      await interviewRepository.getActiveRoundContext(interviewId);
-    if (!context)
-      throw new ApiError(500, "Unable to reload the HR round context.");
-    const reply = await createHrReply(context);
-    await interviewRepository.createMessage({
-      interviewId,
-      roundId: context.round.id,
-      role: "interviewer",
-      content: reply,
-    });
-    const updated =
-      await interviewRepository.getActiveRoundContext(interviewId);
-    if (!updated)
-      throw new ApiError(500, "Unable to reload the updated HR round.");
-    return { messages: updated.messages, workspace: updated.workspace };
+    await forceTransitionIfTimedOut(interviewId);
+    const initialContext = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!initialContext) throw new ApiError(404, "Interview not found or no active round is available.");
+    await interviewRepository.createMessage({ interviewId, roundId: initialContext.round.id, role: "candidate", content });
+    const context = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!context) throw new ApiError(500, "Unable to reload the active round.");
+
+    if (context.round.type === RoundType.hr) {
+      const result = await createHrReply(context, pacingNote(context));
+      if (result.kind === "end_round") {
+        if (elapsedMinutes(context) < context.round.plannedMinutes / 2) {
+          const retry = await createHrReply(context, "The server has denied end_round because the first half of the round is not complete. Continue with one focused follow-up question using send_message.");
+          if (retry.kind !== "message") throw new ApiError(502, "HR agent attempted to end the round before the minimum duration.");
+          await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: retry.content });
+        } else {
+          await activateCoding(interviewId, context, result.report);
+        }
+      } else {
+        await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: result.content });
+      }
+    } else if (context.round.type === RoundType.coding) {
+      const result = await createCodingReply(context);
+      if (result.editorTask) {
+        await interviewRepository.updateWorkspace(interviewId, {
+          editorLanguage: result.editorTask.language,
+          editorCode: result.editorTask.starterCode,
+        });
+        await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: formatCodingProblem(result.editorTask.task) });
+      }
+      if (result.message) {
+        await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: result.message });
+      } else if (result.runRequest) {
+        const candidateCode = context.workspace?.editorCode ?? result.runRequest.code;
+        const resultFromSandbox = await runCode(`${candidateCode}\n\n${result.runRequest.tests}`, result.runRequest.language);
+        await interviewRepository.updateWorkspace(interviewId, { lastRun: resultFromSandbox });
+        const explanation = await summarizeCodingRun(context, resultFromSandbox);
+        await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: explanation });
+      }
+    } else {
+      throw new ApiError(409, "System Design is not available in this build.");
+    }
+    const updated = await interviewRepository.get(interviewId);
+    if (!updated) throw new ApiError(500, "Unable to reload the interview.");
+    return { messages: updated.messages, workspace: updated.workspace, rounds: updated.rounds };
   },
 };

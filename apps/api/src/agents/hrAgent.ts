@@ -20,7 +20,29 @@ const hrTools: FunctionTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    type: "function",
+    name: "end_round",
+    description: "Request completion of the HR round after its objectives are met.",
+    strict: true,
+    parameters: {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        strengths: { type: "array", items: { type: "string" } },
+        concerns: { type: "array", items: { type: "string" } },
+      },
+      required: ["summary", "strengths", "concerns"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+export type AgentEndRound = {
+  kind: "end_round";
+  report: { summary: string; strengths: string[]; concerns: string[] };
+};
+export type AgentMessage = { kind: "message"; content: string };
 
 function client() {
   return new OpenAI({
@@ -29,7 +51,7 @@ function client() {
   });
 }
 
-async function runHrAgent(context: HrRoundContext, instruction: string) {
+async function runHrAgent(context: HrRoundContext, instruction: string): Promise<AgentMessage | AgentEndRound> {
   const response = await client().responses.create({
     model: config.model,
     instructions: buildHrSkill(context),
@@ -39,26 +61,31 @@ async function runHrAgent(context: HrRoundContext, instruction: string) {
     parallel_tool_calls: false,
   });
   const call = response.output.find(
-    (item): item is ResponseFunctionToolCall =>
-      item.type === "function_call" && item.name === "send_message",
+    (item): item is ResponseFunctionToolCall => item.type === "function_call",
   );
-  if (!call) throw new Error("HR agent did not call send_message.");
-  const args = JSON.parse(call.arguments) as { content?: unknown };
-  if (typeof args.content !== "string" || !args.content.trim())
-    throw new Error("HR agent returned an invalid message.");
-  return args.content.trim();
+  if (!call) throw new Error("HR agent did not call a tool.");
+  const args = JSON.parse(call.arguments) as Record<string, unknown>;
+  if (call.name === "end_round") {
+    if (typeof args.summary !== "string" || !Array.isArray(args.strengths) || !Array.isArray(args.concerns)) throw new Error("HR agent returned an invalid round report.");
+    return { kind: "end_round", report: { summary: args.summary, strengths: args.strengths.filter((item): item is string => typeof item === "string"), concerns: args.concerns.filter((item): item is string => typeof item === "string") } };
+  }
+  if (call.name !== "send_message" || typeof args.content !== "string" || !args.content.trim()) throw new Error("HR agent returned an invalid message.");
+  return { kind: "message", content: args.content.trim() };
 }
 
-export function createHrGreeting(context: HrRoundContext) {
+export async function createHrGreeting(context: HrRoundContext) {
   return runHrAgent(
     context,
     `Open the interview now. Greet ${context.interview.candidateName} by name, introduce yourself as Priya, explicitly mention the ${context.interview.targetRole} role, then ask your first resume-grounded HR question.`,
-  );
+  ).then((result) => {
+    if (result.kind !== "message") throw new Error("HR agent ended the round before greeting the candidate.");
+    return result.content;
+  });
 }
 
-export function createHrReply(context: HrRoundContext) {
+export function createHrReply(context: HrRoundContext, pacingNote: string) {
   return runHrAgent(
     context,
-    "Respond to the candidate's most recent answer with one focused follow-up question.",
+    `${pacingNote} Respond to the candidate's most recent answer. Use end_round only when the interview objectives are complete, otherwise send one focused follow-up question.`,
   );
 }
