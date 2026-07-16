@@ -6,6 +6,7 @@ import { ApiError } from "../lib/http";
 import { interviewRepository, type CreateInterviewData, type RoundContext } from "../repositories/interviewRepository";
 import { runCode } from "./codeRunner";
 import { createFinalReport } from "./reporter";
+import { runSystemDesign } from "../agents/systemDesignAgent";
 
 function elapsedMinutes(context: RoundContext) {
   if (!context.round.startedAt) return 0;
@@ -28,6 +29,11 @@ async function startCodingRound(interviewId: string, codingContext: RoundContext
   });
   await interviewRepository.createMessage({ interviewId, roundId: codingContext.round.id, role: "interviewer", content: start.message });
 }
+async function startSystemDesignRound(interviewId: string, context: RoundContext) {
+  const result = await runSystemDesign(context, `Greet ${context.interview.candidateName} as Anika, state this is the System Design round, then pose one system design problem grounded in their resume or job description. Use send_message.`);
+  if (result.kind !== "message") throw new ApiError(500, "System Design agent ended before greeting the candidate.");
+  await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: result.content });
+}
 
 async function activateCoding(interviewId: string, hrContext: RoundContext, report: AgentEndRound["report"]) {
   const briefing = `HR handoff: ${report.summary} Strengths: ${report.strengths.join(", ") || "not recorded"}. Areas to probe: ${report.concerns.join(", ") || "not recorded"}.`;
@@ -36,6 +42,13 @@ async function activateCoding(interviewId: string, hrContext: RoundContext, repo
   const codingContext = await interviewRepository.getActiveRoundContext(interviewId);
   if (!codingContext) throw new ApiError(500, "Unable to load the Coding round.");
   await startCodingRound(interviewId, codingContext);
+}
+async function activateSystemDesign(interviewId: string, codingContext: RoundContext, report: AgentEndRound["report"]) {
+  const transition = await interviewRepository.completeRoundAndActivateNext({ interviewId, roundId: codingContext.round.id, report, briefing: `Coding handoff: ${report.summary}` });
+  if (!transition?.nextRound || transition.nextRound.type !== RoundType.system_design) throw new ApiError(500, "Unable to activate the System Design round.");
+  const context = await interviewRepository.getActiveRoundContext(interviewId);
+  if (!context) throw new ApiError(500, "Unable to load the System Design round.");
+  await startSystemDesignRound(interviewId, context);
 }
 
 async function forceTransitionIfTimedOut(interviewId: string) {
@@ -87,7 +100,7 @@ export const orchestrator = {
     } else if (context.round.type === RoundType.coding) {
       await startCodingRound(interview.id, context);
     } else {
-      throw new ApiError(409, "System Design cannot be the first round until that interviewer is implemented.");
+      await startSystemDesignRound(interview.id, context);
     }
     return interviewRepository.get(interview.id);
   },
@@ -102,14 +115,14 @@ export const orchestrator = {
   async advanceRound(interviewId: string) {
     const context = await interviewRepository.getActiveRoundContext(interviewId);
     if (!context) throw new ApiError(404, "Interview not found or no active round is available.");
-    if (context.round.type !== RoundType.hr) {
-      throw new ApiError(409, "Only the HR to Coding development transition is available in this build.");
-    }
-    await activateCoding(interviewId, context, {
+    const report = {
       summary: "The HR round was force-ended through the development advance endpoint.",
       strengths: [],
       concerns: [],
-    });
+    };
+    if (context.round.type === RoundType.hr) await activateCoding(interviewId, context, report);
+    else if (context.round.type === RoundType.coding) await activateSystemDesign(interviewId, context, report);
+    else await orchestrator.finishInterview(interviewId);
     const interview = await interviewRepository.get(interviewId);
     if (!interview) throw new ApiError(500, "Unable to reload the interview after advancing the round.");
     return interview;
@@ -155,7 +168,9 @@ export const orchestrator = {
         await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: explanation });
       }
     } else {
-      throw new ApiError(409, "System Design is not available in this build.");
+      const result = await runSystemDesign(context, "Respond to the candidate's latest message. Use the serialized canvas to ask a focused follow-up, or end_round when the objectives are complete.");
+      if (result.kind === "message") await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: result.content });
+      else await orchestrator.finishInterview(interviewId);
     }
     const updated = await interviewRepository.get(interviewId);
     if (!updated) throw new ApiError(500, "Unable to reload the interview.");
