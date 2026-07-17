@@ -121,8 +121,11 @@ export const WorkspaceScalarFieldEnum = {
   interviewId: 'interviewId',
   editorLanguage: 'editorLanguage',
   editorCode: 'editorCode',
+  problemTitle: 'problemTitle',
+  problemStatement: 'problemStatement',
   canvasScene: 'canvasScene',
-  lastRun: 'lastRun'
+  lastRun: 'lastRun',
+  lastCandidateActivityAt: 'lastCandidateActivityAt'
 } as const
 
 export type WorkspaceScalarFieldEnum = (typeof WorkspaceScalarFieldEnum)[keyof typeof WorkspaceScalarFieldEnum]

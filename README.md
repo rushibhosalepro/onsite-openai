@@ -1,159 +1,188 @@
-# Turborepo starter
+# Onsite
 
-This Turborepo starter is maintained by the Turborepo core team.
+**A personal AI tutor that runs a real technical interview, then teaches you from it.**
 
-## Using this example
+Onsite turns your actual resume and a target job description into the live interview
+you are about to face, then coaches you through it and hands you an evidence-based
+readiness report with a 7-day practice plan built from your own gaps.
 
-Run the following command:
+Built for OpenAI Build Week with Codex and GPT-5.6. Track: Education.
 
-```sh
-npx create-turbo@latest
+> Live demo: _add deployed URL_
+> Demo video (under 3 min): _add YouTube link_
+> Built with Codex, session ID: _add /feedback session ID_
+
+---
+
+## The problem it solves
+
+Students and early-career engineers are taught to code. They are almost never
+taught to prove it under interview pressure. The gap between "I understand this"
+and "I can demonstrate this to a stranger, out loud, on a clock" is where good
+candidates fail, and no course covers it.
+
+Onsite is that missing practice. It is a tutor that puts you through an authentic
+performance and teaches you from what actually happened, not a quiz with a score.
+
+## What it does (one loop)
+
+1. **Paste your resume and a job description.** Onsite reads your real background
+   and researches how that company actually interviews.
+2. **Sit a live three-round interview, tailored to you.**
+   - **HR / behavioral** probes the real projects and claims on your resume.
+   - **Coding** runs in a live Monaco editor. The interviewer writes its own test
+     harness around your solution, runs it, and discusses the real failures.
+   - **System design** happens on a canvas the AI can read and question.
+3. **Get coached while you work.** Go quiet and stuck, and the interviewer offers a
+   graduated hint that unblocks the next step, never the final answer.
+4. **Finish with a readiness report.** Per-round scores backed by evidence quotes,
+   the signals you missed, better answers, and a focused **7-day practice plan**
+   generated from your own demonstrated gaps.
+
+## Why this is education, not just interview prep
+
+Onsite is built on how people actually learn a skill:
+
+- **Authentic assessment.** It measures what you can do in a real performance, the
+  gold standard over multiple-choice testing.
+- **Personalized curriculum.** The 7-day plan is adaptive study, built from your
+  gaps, not a generic checklist.
+- **Formative feedback with evidence.** Every note quotes what you said, names the
+  miss, and shows a stronger answer.
+- **Scaffolding, not answers.** Graduated hints ("what happens with an empty
+  input?" rather than "use a hash map") are Socratic teaching, not spoon-feeding.
+
+It serves CS students, bootcamp graduates, and self-taught learners closing the gap
+between what school teaches and what the world tests.
+
+## How GPT-5.6 is used
+
+- **Native tool calling** drives every interviewer action: `send_message`,
+  `push_editor_task`, `read_workspace`, `run_code`, `end_round`.
+- **Structured outputs (json_schema)** make the round reports and final readiness
+  report always valid and renderable.
+- **Realtime (speech-to-speech)** powers the optional voice interview through
+  LiveKit, with turn detection and barge-in built in.
+- A deterministic orchestrator owns the clock and every round transition. The model
+  decides what to say and when its goals are met; it never owns timing. This keeps
+  the interview reliable instead of at the mercy of the model.
+
+## How Codex built it
+
+Onsite was built with **Codex and GPT-5.6**. Codex acted as the implementation
+partner across the orchestrator, the isolated round sub-agents, the code sandbox,
+and the Prisma persistence layer, working from the specs in
+[`specs/onsite.md`](specs/onsite.md) and [`specs/REBUILD_GUIDE.md`](specs/REBUILD_GUIDE.md).
+
+Core-functionality Codex session ID: _add /feedback session ID here_.
+
+## Architecture
+
+```
+Frontend (Next.js + shadcn + Monaco + Excalidraw)
+        |  HTTP
+        v
+Orchestrator (plain server code, no LLM)
+  owns: round plan, clock, state machine, every transition
+        |  builds each turn's context, calls the model
+        v
+Round sub-agents (GPT-5.6, one per round)
+  HR . Coding . System Design
+  each has: its own skill (prompt module), its own isolated memory,
+            native tools, and a handoff briefing from prior rounds
+        |
+        |-- Code sandbox: runs candidate code + the interviewer's own tests,
+        |   temp dir per run, hard timeout, stripped env (no secrets leak)
+        v
+Reporter (GPT-5.6, structured output)
+  per-round scores + evidence + the 7-day practice plan
+        |
+        v
+Postgres (Prisma) - everything persists, a refresh resumes the interview
 ```
 
-## What's inside?
+Optional voice layer: a LiveKit Agents worker (`apps/agent`) runs the same state
+machine over the OpenAI Realtime model. Text mode is the default and needs no
+LiveKit setup.
 
-This Turborepo includes the following packages/apps:
+## Quickstart
 
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `eslint-config-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
+Prerequisites: [Bun](https://bun.sh) 1.3+, Docker (for Postgres), and an OpenAI API
+key with GPT-5.6 access.
 
 ```sh
-cd my-turborepo
-turbo build
+# 1. Install
+bun install
+
+# 2. Start Postgres
+docker compose up -d
+
+# 3. Configure the backend
+cp apps/api/.env.example apps/api/.env
+# then edit apps/api/.env and set:
+#   OPENAI_API_KEY="sk-..."
+#   OPENAI_MODEL="gpt-5.6"
+#   DATABASE_URL stays as the docker-compose default
+
+# 4. Create the database schema
+cd apps/api && bun run prisma:migrate && cd ../..
+
+# 5. Run everything (api on :3001, frontend on :3000)
+bun dev
 ```
 
-Without global `turbo`, use your package manager:
+Open http://localhost:3000, paste a resume and job description (or click **Fill
+sample**), and start the interview. Refreshing the page resumes exactly where you
+were.
 
-```sh
-cd my-turborepo
-npx turbo build
-bun dlx turbo build
-bun exec turbo build
+> Frontend talks to the API via `NEXT_PUBLIC_API_URL` (defaults to
+> `http://localhost:3001`). Set it only if you host the API elsewhere.
+
+### Try it in 60 seconds (sample data)
+
+No resume handy? Use this so you can run the full loop immediately:
+
+- **Target role:** Backend Engineer
+- **Company:** Stripe
+- **Resume:** "Final-year CS student. Built a URL shortener in Node and Postgres
+  handling 2M redirects, a React expense tracker, and a class project implementing
+  a key-value store with an LRU cache. Comfortable with data structures, REST APIs,
+  and basic system design."
+- **Job description:** "Backend Engineer, early career. Strong data structures,
+  API design, and the ability to reason about scale. Bonus: databases and caching."
+
+The HR interviewer should open by asking about a specific project above, that
+grounding is the whole point.
+
+### Optional: voice interview
+
+Voice runs through LiveKit and the OpenAI Realtime model. Set `LIVEKIT_URL`,
+`LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `AGENT_API_SECRET` in `apps/api/.env`,
+then run the worker in `apps/agent`. Text mode works fully without any of this.
+
+## Project structure
+
+```
+apps/
+  api/        Express + Bun backend: orchestrator, sub-agents, skills,
+              code runner, reporter, Prisma persistence
+  frontend/   Next.js + shadcn: setup page, interview room (chat + Monaco +
+              Excalidraw), readiness report
+  agent/      LiveKit voice worker (optional)
+packages/     shared config (eslint, typescript, ui)
+specs/        product + architecture specs, submission plan
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+## Design principles
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+- **No mocks.** Real GPT-5.6 calls only. A missing API key fails loudly with a
+  clear error, never a canned reply or fake score.
+- **The server owns the clock.** Round timing and transitions are deterministic.
+- **Sub-agents are isolated.** Each round has its own memory and skill; rounds share
+  context only through short handoff briefings.
+- **Everything persists.** Interviews, rounds, messages, workspace, and reports live
+  in Postgres so a refresh resumes the session.
 
-```sh
-turbo build --filter=docs
-```
+## License
 
-Without global `turbo`:
-
-```sh
-npx turbo build --filter=docs
-bun exec turbo build --filter=docs
-bun exec turbo build --filter=docs
-```
-
-### Develop
-
-To develop all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo dev
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo dev
-bun exec turbo dev
-bun exec turbo dev
-```
-
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo dev --filter=web
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo dev --filter=web
-bun exec turbo dev --filter=web
-bun exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-bun exec turbo login
-bun exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-bun exec turbo link
-bun exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+[MIT](LICENSE) (c) 2026 Rushikesh Bhosale

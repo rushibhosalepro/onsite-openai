@@ -5,8 +5,16 @@ import {
   type CreateInterviewData,
 } from "../repositories/interviewRepository";
 import { runCode } from "../services/codeRunner";
-import { orchestrator } from "../services/orchestrator";
+import { orchestrator, type VoiceRoundReport } from "../services/orchestrator";
 import { RoundType } from "../../generated/prisma/client";
+import {
+  getVoiceContext,
+  issueLiveKitToken,
+  persistVoiceMessage,
+  pushVoiceProblem,
+  requireWorkerSecret,
+  runVoiceCode,
+} from "../services/livekitVoice";
 
 export const interviewsRouter = Router();
 async function requireInterview(id: string) {
@@ -27,6 +35,8 @@ interviewsRouter.post("/", async (request, response) => {
       400,
       "Your name, target role, company, resume, and job description are required.",
     );
+  if (body.mode !== undefined && body.mode !== "text" && body.mode !== "voice")
+    throw new ApiError(400, "Interview mode must be text or voice.");
   if (body.rounds !== undefined) {
     if (!Array.isArray(body.rounds) || !body.rounds.length) throw new ApiError(400, "Select at least one interview round.");
     const order = [RoundType.hr, RoundType.coding, RoundType.system_design];
@@ -47,6 +57,82 @@ interviewsRouter.get("/:id", async (request, response) =>
 interviewsRouter.post("/:id/advance-round", async (request, response) =>
   response.json(await orchestrator.advanceRound(request.params.id)),
 );
+interviewsRouter.post("/:id/livekit-token", async (request, response) =>
+  response.json(await issueLiveKitToken(request.params.id)),
+);
+interviewsRouter.get("/:id/voice-context", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  response.json(await getVoiceContext(request.params.id));
+});
+interviewsRouter.post("/:id/voice-messages", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  const role = request.body?.role;
+  const roundId = typeof request.body?.roundId === "string" ? request.body.roundId : undefined;
+  const content = typeof request.body?.content === "string" ? request.body.content : "";
+  const occurredAtInput = request.body?.occurredAt;
+  const occurredAt =
+    typeof occurredAtInput === "string" ? new Date(occurredAtInput) : undefined;
+  if (role !== "candidate" && role !== "interviewer")
+    throw new ApiError(400, "Voice message role must be candidate or interviewer.");
+  if (occurredAt && Number.isNaN(occurredAt.getTime()))
+    throw new ApiError(400, "Voice message timestamp must be a valid ISO date.");
+  response.status(201).json(
+    await persistVoiceMessage({
+      interviewId: request.params.id,
+      roundId,
+      role,
+      content,
+      occurredAt,
+    }),
+  );
+});
+interviewsRouter.post("/:id/voice-problem", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  const body = request.body ?? {};
+  if (
+    typeof body.roundId !== "string" ||
+    typeof body.title !== "string" ||
+    typeof body.statement !== "string" ||
+    typeof body.language !== "string" ||
+    typeof body.starterCode !== "string"
+  )
+    throw new ApiError(400, "Coding problem fields are required.");
+  response.json(
+    await pushVoiceProblem({
+      interviewId: request.params.id,
+      roundId: body.roundId,
+      title: body.title,
+      statement: body.statement,
+      language: body.language,
+      starterCode: body.starterCode,
+    }),
+  );
+});
+interviewsRouter.post("/:id/voice-workspace/run", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  if (typeof request.body?.tests !== "string")
+    throw new ApiError(400, "Agent test code is required.");
+  if (request.body?.code !== undefined && typeof request.body.code !== "string")
+    throw new ApiError(400, "Candidate code must be a string.");
+  if (request.body?.language !== undefined && typeof request.body.language !== "string")
+    throw new ApiError(400, "Candidate language must be a string.");
+  response.json(
+    await runVoiceCode({
+      interviewId: request.params.id,
+      tests: request.body.tests,
+      code: request.body.code,
+      language: request.body.language,
+    }),
+  );
+});
+interviewsRouter.post("/:id/advance-voice-round", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  const result = await orchestrator.advanceVoiceRound(
+      request.params.id,
+      request.body?.report as VoiceRoundReport,
+    );
+  response.json(result.completed ? result : { ...result, next: await getVoiceContext(request.params.id) });
+});
 interviewsRouter.post("/:id/end", async (request, response) =>
   response.json(await orchestrator.finishInterview(request.params.id)),
 );
@@ -60,7 +146,11 @@ interviewsRouter.post("/:id/messages", async (request, response) => {
 interviewsRouter.put("/:id/workspace", async (request, response) => {
   await requireInterview(request.params.id);
   response.json(
-    await interviewRepository.updateWorkspace(request.params.id, request.body),
+    await interviewRepository.updateWorkspace(request.params.id, request.body, {
+      candidateActivity:
+        typeof request.body?.editorCode === "string" ||
+        Array.isArray(request.body?.canvasScene),
+    }),
   );
 });
 interviewsRouter.post("/:id/run", async (request, response) => {

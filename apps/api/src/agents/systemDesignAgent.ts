@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import type { FunctionTool, ResponseFunctionToolCall } from "openai/resources/responses/responses";
+import type { FunctionTool, ResponseFunctionToolCall } from "openai/resources/responses/responses.js";
 import { config, requireOpenAiApiKey } from "../config";
 import type { RoundContext } from "../repositories/interviewRepository";
 import { buildSystemDesignSkill, SYSTEM_DESIGN_SCORING_DIMENSIONS } from "./skills/systemDesign";
@@ -106,7 +106,7 @@ const tools: FunctionTool[] = [
 ];
 
 function client() {
-  return new OpenAI({ apiKey: requireOpenAiApiKey(), baseURL: "https://openrouter.ai/api/v1" });
+  return new OpenAI({ apiKey: requireOpenAiApiKey() });
 }
 
 function validScores(value: unknown): value is SystemDesignScore {

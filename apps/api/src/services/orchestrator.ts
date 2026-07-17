@@ -1,5 +1,5 @@
 import { RoundType } from "../../generated/prisma/client";
-import { createCodingReply, createCodingStart, formatCodingProblem, summarizeCodingRun } from "../agents/codingAgent";
+import { createCodingReply, createCodingStart, summarizeCodingRun } from "../agents/codingAgent";
 import { createHrGreeting, createHrReply, type AgentEndRound } from "../agents/hrAgent";
 import { requireOpenAiApiKey } from "../config";
 import { ApiError } from "../lib/http";
@@ -31,11 +31,54 @@ function timeoutScores(roundType: RoundType): Record<string, number> {
   return { communication: 1, motivation_and_fit: 1, behavioral_evidence: 1, self_awareness: 1 };
 }
 
+const scoringDimensionsByRound: Record<RoundType, string[]> = {
+  hr: ["communication", "motivation_and_fit", "behavioral_evidence", "self_awareness"],
+  coding: ["problem_solving", "correctness", "code_quality", "complexity_analysis", "communication"],
+  system_design: ["requirements_gathering", "architecture", "scalability_and_data", "tradeoff_reasoning", "communication"],
+};
+
+export type VoiceRoundReport = {
+  summary: string;
+  scores: Record<string, number>;
+  strengths: string[];
+  concerns: string[];
+};
+
+function validVoiceRoundReport(roundType: RoundType, report: unknown): report is VoiceRoundReport {
+  if (!report || typeof report !== "object") return false;
+  const value = report as Record<string, unknown>;
+  if (
+    typeof value.summary !== "string" ||
+    !Array.isArray(value.strengths) ||
+    !Array.isArray(value.concerns) ||
+    !value.scores ||
+    typeof value.scores !== "object"
+  )
+    return false;
+  const expected = scoringDimensionsByRound[roundType];
+  const scores = value.scores as Record<string, unknown>;
+  return (
+    Object.keys(scores).length === expected.length &&
+    expected.every(
+      (dimension) =>
+        Number.isInteger(scores[dimension]) &&
+        Number(scores[dimension]) >= 1 &&
+        Number(scores[dimension]) <= 5,
+    )
+  );
+}
+
+function voiceHandoffBriefing(roundType: RoundType, report: VoiceRoundReport) {
+  return `${roundType} handoff: ${report.summary} Strengths: ${report.strengths.join(", ") || "not recorded"}. Areas to probe: ${report.concerns.join(", ") || "not recorded"}.`;
+}
+
 async function startCodingRound(interviewId: string, codingContext: RoundContext) {
   const start = await createCodingStart(codingContext);
   await interviewRepository.updateWorkspace(interviewId, {
-    editorLanguage: start.editorTask.language,
-    editorCode: start.editorTask.starterCode,
+    problemTitle: start.problem.title,
+    problemStatement: start.problem.statement,
+    editorLanguage: start.problem.language,
+    editorCode: start.problem.starterCode,
   });
   await interviewRepository.createMessage({ interviewId, roundId: codingContext.round.id, role: "interviewer", content: start.message });
 }
@@ -92,20 +135,49 @@ async function forceTransitionIfTimedOut(interviewId: string) {
 
 export const orchestrator = {
   async finishInterview(interviewId: string, activeRoundReport?: unknown) {
-    const context = await interviewRepository.getActiveRoundContext(interviewId);
-    if (context) await interviewRepository.forceCompleteActiveRound(interviewId, activeRoundReport ?? { summary: `The ${context.round.type} round was ended by the candidate.`, strengths: [], concerns: [] });
+    const activeContext = await interviewRepository.getActiveRoundContext(interviewId);
+    const reportForActiveRound = activeRoundReport ?? (activeContext
+      ? {
+          summary: `The ${activeContext.round.type} round was ended by the candidate.`,
+          strengths: [],
+          concerns: [],
+        }
+      : undefined);
     const interview = await interviewRepository.getForReport(interviewId);
     if (!interview) throw new ApiError(404, "Interview not found");
-    const completedRounds = interview.rounds.filter((round) => round.status === "completed");
-    const attendedRounds = completedRounds.filter((round) => round.messages.some((message) => message.role === "candidate"));
+    const roundsForReport = interview.rounds.filter(
+      (round) =>
+        round.status === "completed" || round.id === activeContext?.round.id,
+    );
+    const attendedRounds = roundsForReport.filter((round) =>
+      round.messages.some((message) => message.role === "candidate"),
+    );
     const report = await createFinalReport({
       candidateName: interview.candidateName,
       targetRole: interview.targetRole,
       company: interview.company,
-      skippedRounds: completedRounds.filter((round) => !attendedRounds.includes(round)).map((round) => round.type),
-      rounds: attendedRounds.map((round) => ({ type: round.type, report: round.report ?? { summary: "No structured round report was available.", strengths: [], concerns: [] }, messages: round.messages })),
+      skippedRounds: roundsForReport
+        .filter((round) => !attendedRounds.includes(round))
+        .map((round) => round.type),
+      rounds: attendedRounds.map((round) => ({
+        type: round.type,
+        report:
+          round.id === activeContext?.round.id
+            ? reportForActiveRound
+            : round.report ?? {
+                summary: "No structured round report was available.",
+                strengths: [],
+                concerns: [],
+              },
+        messages: round.messages,
+      })),
     });
-    await interviewRepository.saveFinalReport(interviewId, report);
+    await interviewRepository.completeInterviewWithFinalReport({
+      interviewId,
+      activeRoundId: activeContext?.round.id,
+      activeRoundReport: reportForActiveRound,
+      finalReport: report,
+    });
     return report;
   },
   async createInterview(data: CreateInterviewData) {
@@ -113,6 +185,7 @@ export const orchestrator = {
     const interview = await interviewRepository.create(data);
     const context = await interviewRepository.getActiveRoundContext(interview.id);
     if (!context) throw new ApiError(500, "Unable to initialize an active interview round.");
+    if (data.mode === "voice") return interviewRepository.get(interview.id);
     if (context.round.type === RoundType.hr) {
       const greeting = await createHrGreeting(context);
       await interviewRepository.createMessage({ interviewId: interview.id, roundId: context.round.id, role: "interviewer", content: greeting });
@@ -148,6 +221,36 @@ export const orchestrator = {
     return interview;
   },
 
+  async advanceVoiceRound(interviewId: string, report: unknown) {
+    const context = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!context) throw new ApiError(404, "Interview not found or no active round is available.");
+    if (!validVoiceRoundReport(context.round.type, report))
+      throw new ApiError(400, "Voice end_round requires a complete, valid structured round report.");
+    if (elapsedMinutes(context) < context.round.plannedMinutes / 2)
+      throw new ApiError(409, "The server has denied end_round because the first half of this round is not complete.");
+
+    const transition = await interviewRepository.completeRoundAndActivateNext({
+      interviewId,
+      roundId: context.round.id,
+      report,
+      briefing: voiceHandoffBriefing(context.round.type, report),
+    });
+    if (!transition) throw new ApiError(409, "The active round changed before the voice transition completed.");
+    if (!transition.nextRound) {
+      await orchestrator.finishInterview(interviewId);
+      return { completed: true as const };
+    }
+
+    const nextContext = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!nextContext) throw new ApiError(500, "Unable to load the next voice interview round.");
+    if (
+      nextContext.round.id !== transition.nextRound.id ||
+      nextContext.round.status !== "active"
+    )
+      throw new ApiError(500, "Voice round transition did not activate the expected next round.");
+    return { completed: false as const };
+  },
+
   async handleCandidateMessage(interviewId: string, content: string) {
     await forceTransitionIfTimedOut(interviewId);
     const initialContext = await interviewRepository.getActiveRoundContext(interviewId);
@@ -171,12 +274,13 @@ export const orchestrator = {
       }
     } else if (context.round.type === RoundType.coding) {
       const result = await createCodingReply(context);
-      if (result.editorTask) {
+      if (result.problem && !context.workspace?.problemStatement) {
         await interviewRepository.updateWorkspace(interviewId, {
-          editorLanguage: result.editorTask.language,
-          editorCode: result.editorTask.starterCode,
+          problemTitle: result.problem.title,
+          problemStatement: result.problem.statement,
+          editorLanguage: result.problem.language,
+          editorCode: result.problem.starterCode,
         });
-        await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: formatCodingProblem(result.editorTask.task) });
       }
       if (result.message) {
         await interviewRepository.createMessage({ interviewId, roundId: context.round.id, role: "interviewer", content: result.message });

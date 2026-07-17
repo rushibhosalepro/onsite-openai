@@ -1,0 +1,224 @@
+import {
+  AccessToken,
+  AgentDispatchClient,
+  RoomServiceClient,
+} from "livekit-server-sdk";
+import { RoundType, MessageRole } from "../../generated/prisma/client";
+import { buildHrSkill } from "../agents/skills/hr";
+import { buildCodingSkill } from "../agents/skills/coding";
+import { buildSystemDesignSkill } from "../agents/skills/systemDesign";
+import { serializeCanvas } from "../agents/systemDesignAgent";
+import { config, requireLiveKitConfig } from "../config";
+import { ApiError } from "../lib/http";
+import { interviewRepository, type RoundContext } from "../repositories/interviewRepository";
+import { runCode, type RunResult } from "./codeRunner";
+
+const HR_AGENT_NAME = "onsite-hr";
+
+const interviewerNames: Record<RoundType, string> = {
+  hr: "Priya",
+  coding: "Mateo",
+  system_design: "Dana",
+};
+
+const scoringDimensions: Record<RoundType, string[]> = {
+  hr: ["communication", "motivation_and_fit", "behavioral_evidence", "self_awareness"],
+  coding: ["problem_solving", "correctness", "code_quality", "complexity_analysis", "communication"],
+  system_design: ["requirements_gathering", "architecture", "scalability_and_data", "tradeoff_reasoning", "communication"],
+};
+
+export type VoiceRoundContext = {
+  roundId: string;
+  roundType: RoundType;
+  interviewerName: string;
+  candidateName: string;
+  problemLoaded: boolean;
+  scoringDimensions: string[];
+  instructions: string;
+};
+
+async function getActiveVoiceContext(interviewId: string) {
+  const context = await interviewRepository.getActiveRoundContext(interviewId);
+  if (!context) throw new ApiError(409, "Voice mode is available while an interview round is active.");
+  return context;
+}
+
+function buildRoundVoiceInstructions(context: RoundContext) {
+  const skill =
+    context.round.type === RoundType.hr
+      ? buildHrSkill(context)
+      : context.round.type === RoundType.coding
+        ? buildCodingSkill(context)
+        : buildSystemDesignSkill(
+            context,
+            serializeCanvas((context.workspace?.canvasScene ?? []) as unknown[]),
+          );
+  const tools =
+    context.round.type === RoundType.coding
+      ? context.workspace?.problemStatement
+        ? "The coding problem is already visible on screen. Do not call push_problem again or replace the candidate's editor. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
+        : "Your available tools are push_problem, run_code, and end_round. Greet the candidate first, then call push_problem to put the full problem statement on screen, then give only a short instruction to read it. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
+      : context.round.type === RoundType.system_design
+        ? "The candidate's latest diagram is supplied on each spoken turn in a [CURRENT DIAGRAM] block. Reference its actual labels and arrows directly, then ask one focused follow-up. Never claim to fetch, read, or check the diagram. Your only tool is end_round."
+        : "Your only available tool is end_round.";
+  return `${skill}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. Speak naturally, keep responses concise, and ask one question at a time. ${tools} Do not claim to call, describe, or promise any unavailable tool. When the round objectives are genuinely complete, call end_round with the exact scoring dimensions required above. The server decides whether a transition is allowed.`;
+}
+
+function roomName(interviewId: string) {
+  return `interview-${interviewId}`;
+}
+
+export async function issueLiveKitToken(interviewId: string) {
+  const context = await getActiveVoiceContext(interviewId);
+  const room = roomName(interviewId);
+  try {
+    const liveKit = requireLiveKitConfig();
+    const roomService = new RoomServiceClient(
+      liveKit.url,
+      liveKit.apiKey,
+      liveKit.apiSecret,
+    );
+    await roomService.createRoom({ name: room });
+
+    const dispatchClient = new AgentDispatchClient(
+      liveKit.url,
+      liveKit.apiKey,
+      liveKit.apiSecret,
+    );
+    const dispatches = await dispatchClient.listDispatch(room);
+    let dispatchCreated = false;
+    if (!dispatches.some((dispatch) => dispatch.agentName === HR_AGENT_NAME)) {
+      await dispatchClient.createDispatch(room, HR_AGENT_NAME, {
+        metadata: JSON.stringify({ interviewId }),
+      });
+      dispatchCreated = true;
+    }
+
+    const token = new AccessToken(liveKit.apiKey, liveKit.apiSecret, {
+      identity: `candidate-${interviewId}`,
+      name: context.interview.candidateName,
+      ttl: "1h",
+    });
+    token.addGrant({
+      roomJoin: true,
+      room,
+      canPublish: true,
+      canSubscribe: true,
+    });
+
+    console.info("LiveKit voice room is ready.", {
+      interviewId,
+      room,
+      dispatchCreated,
+    });
+    return { token: await token.toJwt(), url: liveKit.url, room };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error("Unable to create or dispatch the LiveKit voice room.", {
+      interviewId,
+      room,
+      reason,
+    });
+    throw new ApiError(502, `Unable to start the LiveKit voice room: ${reason}`);
+  }
+}
+
+export async function getVoiceContext(interviewId: string): Promise<VoiceRoundContext> {
+  const context = await getActiveVoiceContext(interviewId);
+  return {
+    roundId: context.round.id,
+    roundType: context.round.type,
+    interviewerName: interviewerNames[context.round.type],
+    candidateName: context.interview.candidateName,
+    problemLoaded: Boolean(context.workspace?.problemStatement),
+    scoringDimensions: scoringDimensions[context.round.type],
+    instructions: buildRoundVoiceInstructions(context),
+  };
+}
+
+export async function persistVoiceMessage(input: {
+  interviewId: string;
+  roundId?: string;
+  role: "candidate" | "interviewer";
+  content: string;
+  occurredAt?: Date;
+}) {
+  const interview = await interviewRepository.get(input.interviewId);
+  if (!interview) throw new ApiError(404, "Interview not found.");
+  const activeRound = interview.rounds.find((round) => round.status === "active");
+  const round = input.roundId
+    ? interview.rounds.find((candidate) => candidate.id === input.roundId)
+    : activeRound;
+  if (!round) throw new ApiError(409, "No matching voice interview round is available.");
+  const content = input.content.trim();
+  if (!content) throw new ApiError(400, "Voice transcript content is required.");
+  return interviewRepository.createMessage({
+    interviewId: input.interviewId,
+    roundId: round.id,
+    role: input.role === "candidate" ? MessageRole.candidate : MessageRole.interviewer,
+    content,
+    createdAt: input.occurredAt,
+  });
+}
+
+export async function pushVoiceProblem(input: {
+  interviewId: string;
+  roundId: string;
+  title: string;
+  statement: string;
+  language: string;
+  starterCode: string;
+}) {
+  const context = await getActiveVoiceContext(input.interviewId);
+  if (context.round.id !== input.roundId || context.round.type !== RoundType.coding)
+    throw new ApiError(409, "A coding problem can only be loaded into the active Coding round.");
+  if (context.workspace?.problemStatement) return context.workspace;
+  if (!input.title.trim() || !input.statement.trim() || !input.starterCode.trim())
+    throw new ApiError(400, "Coding problem title, statement, and starter code are required.");
+  if (!["typescript", "javascript", "python"].includes(input.language))
+    throw new ApiError(400, "Coding problem language must be TypeScript, JavaScript, or Python.");
+  return interviewRepository.updateWorkspace(input.interviewId, {
+    problemTitle: input.title,
+    problemStatement: input.statement,
+    editorLanguage: input.language,
+    editorCode: input.starterCode,
+  });
+}
+
+async function getActiveVoiceWorkspace(interviewId: string) {
+  const context = await getActiveVoiceContext(interviewId);
+  if (!context.workspace) throw new ApiError(500, "Interview workspace is unavailable.");
+  return { context, workspace: context.workspace };
+}
+
+export type VoiceRunResult = RunResult & { note?: string };
+
+export async function runVoiceCode(input: {
+  interviewId: string;
+  tests: string;
+  code?: string;
+  language?: string;
+}): Promise<VoiceRunResult> {
+  const { workspace } = await getActiveVoiceWorkspace(input.interviewId);
+  const tests = input.tests.trim();
+  if (!tests) throw new ApiError(400, "Agent test code is required.");
+  const code = typeof input.code === "string" ? input.code : workspace.editorCode;
+  const language = typeof input.language === "string" ? input.language : workspace.editorLanguage;
+  if (!code.trim())
+    return {
+      ok: false,
+      stdout: "",
+      stderr: "",
+      exitCode: null,
+      durationMs: 0,
+      note: "editor is empty",
+    };
+  const result = await runCode(`${code}\n\n${tests}`, language);
+  await interviewRepository.updateWorkspace(input.interviewId, { lastRun: result });
+  return result;
+}
+
+export function requireWorkerSecret(value: string | undefined) {
+  if (!config.agentApiSecret || value !== config.agentApiSecret)
+    throw new ApiError(401, "Worker authentication is required.");
+}

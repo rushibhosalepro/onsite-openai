@@ -1,7 +1,8 @@
 "use client";
+
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { LoaderCircle, Mic, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api, type SetupData } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -12,10 +13,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Company_Name,
   Job_description,
@@ -36,28 +37,66 @@ const emptySetup: SetupData = {
     { type: "system_design", minutes: 10 },
   ],
 };
-const roundLabels = { hr: "HR", coding: "Coding", system_design: "System Design" };
+
+const roundLabels = {
+  hr: "HR",
+  coding: "Coding",
+  system_design: "System Design",
+};
+
+const defaultMinutes = { hr: 8, coding: 12, system_design: 10 };
+const roundOrder = ["hr", "coding", "system_design"] as const;
+
 export function SetupForm() {
   const router = useRouter();
   const [form, setForm] = useState(emptySetup);
   const [saving, setSaving] = useState(false);
+
   const update = (field: keyof SetupData, value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
-  const toggleRound = (type: SetupData["rounds"][number]["type"], checked: boolean) => setForm((current) => ({ ...current, rounds: checked ? [...current.rounds, { type, minutes: type === "hr" ? 8 : type === "coding" ? 12 : 10 }] : current.rounds.filter((round) => round.type !== type) }));
-  const updateMinutes = (type: SetupData["rounds"][number]["type"], minutes: number) => setForm((current) => ({ ...current, rounds: current.rounds.map((round) => round.type === type ? { ...round, minutes } : round) }));
-  const totalMinutes = form.rounds.reduce((total, round) => total + round.minutes, 0);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+
+  const toggleRound = (
+    type: SetupData["rounds"][number]["type"],
+    checked: boolean,
+  ) =>
+    setForm((current) => ({
+      ...current,
+      rounds: checked
+        ? [...current.rounds, { type, minutes: defaultMinutes[type] }]
+        : current.rounds.filter((round) => round.type !== type),
+    }));
+
+  const updateMinutes = (
+    type: SetupData["rounds"][number]["type"],
+    minutes: number,
+  ) =>
+    setForm((current) => ({
+      ...current,
+      rounds: current.rounds.map((round) =>
+        round.type === type ? { ...round, minutes } : round,
+      ),
+    }));
+
+  const totalMinutes = form.rounds.reduce(
+    (total, round) => total + round.minutes,
+    0,
+  );
+
+  const createInterview = async (startInVoice: boolean) => {
+    if (!form.rounds.length) return;
     setSaving(true);
     try {
-      const order = ["hr", "coding", "system_design"] as const;
       const interview = await api.createInterview({
         ...form,
+        mode: startInVoice ? "voice" : "text",
         rounds: [...form.rounds].sort(
-          (left, right) => order.indexOf(left.type) - order.indexOf(right.type),
+          (left, right) =>
+            roundOrder.indexOf(left.type) - roundOrder.indexOf(right.type),
         ),
       });
-      router.push(`/interview/${interview.id}`);
+      router.push(
+        `/interview/${interview.id}${startInVoice ? "?voice=1" : ""}`,
+      );
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Unable to create interview",
@@ -66,6 +105,12 @@ export function SetupForm() {
       setSaving(false);
     }
   };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void createInterview(false);
+  };
+
   return (
     <main className="min-h-screen bg-muted/30 px-4 py-12 sm:py-20">
       <Card className="mx-auto w-full max-w-2xl">
@@ -86,9 +131,7 @@ export function SetupForm() {
                 <Input
                   required
                   value={form.candidateName}
-                  onChange={(event) =>
-                    update("candidateName", event.target.value)
-                  }
+                  onChange={(event) => update("candidateName", event.target.value)}
                 />
               </Field>
               <Field label="Target role">
@@ -120,37 +163,81 @@ export function SetupForm() {
               <Textarea
                 required
                 value={form.jobDescription}
-                onChange={(event) =>
-                  update("jobDescription", event.target.value)
-                }
+                onChange={(event) => update("jobDescription", event.target.value)}
                 placeholder="Paste the job description"
                 className="min-h-36"
               />
             </Field>
             <div className="grid gap-3 rounded-lg border p-4">
-              <div><Label>Rounds</Label><p className="text-sm text-muted-foreground">{form.rounds.length} rounds · {totalMinutes} min total</p></div>
-              {(["hr", "coding", "system_design"] as const).map((type) => {
+              <div>
+                <Label>Rounds</Label>
+                <p className="text-sm text-muted-foreground">
+                  {form.rounds.length} rounds &middot; {totalMinutes} min total
+                </p>
+              </div>
+              {roundOrder.map((type) => {
                 const round = form.rounds.find((item) => item.type === type);
-                return <div className="flex items-center gap-3" key={type}><Checkbox checked={Boolean(round)} onCheckedChange={(checked) => toggleRound(type, checked === true)} id={`round-${type}`} /><Label className="flex-1" htmlFor={`round-${type}`}>{roundLabels[type]}</Label><Input aria-label={`${roundLabels[type]} minutes`} className="w-20" disabled={!round} min={5} max={90} type="number" value={round?.minutes ?? (type === "hr" ? 8 : type === "coding" ? 12 : 10)} onChange={(event) => updateMinutes(type, Math.min(90, Math.max(5, Number(event.target.value) || 5)))} /></div>;
+                return (
+                  <div className="flex items-center gap-3" key={type}>
+                    <Checkbox
+                      checked={Boolean(round)}
+                      onCheckedChange={(checked) =>
+                        toggleRound(type, checked === true)
+                      }
+                      id={`round-${type}`}
+                    />
+                    <Label className="flex-1" htmlFor={`round-${type}`}>
+                      {roundLabels[type]}
+                    </Label>
+                    <Input
+                      aria-label={`${roundLabels[type]} minutes`}
+                      className="w-20"
+                      disabled={!round}
+                      min={5}
+                      max={90}
+                      type="number"
+                      value={round?.minutes ?? defaultMinutes[type]}
+                      onChange={(event) =>
+                        updateMinutes(
+                          type,
+                          Math.min(90, Math.max(5, Number(event.target.value) || 5)),
+                        )
+                      }
+                    />
+                  </div>
+                );
               })}
             </div>
-            <Button className="w-full" type="submit" disabled={saving || !form.rounds.length}>
-              {saving && <LoaderCircle className="size-4 animate-spin" />}Start
-              interview
-            </Button>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={saving || !form.rounds.length}
+              >
+                {saving && <LoaderCircle className="size-4 animate-spin" />}
+                Start text interview
+              </Button>
+              <Button
+                type="button"
+                disabled={saving || !form.rounds.length}
+                onClick={() => void createInterview(true)}
+              >
+                {saving ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <Mic className="size-4" />
+                )}
+                Start voice interview
+              </Button>
+            </div>
           </form>
         </CardContent>
       </Card>
     </main>
   );
 }
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="grid gap-2">
       <Label>{label}</Label>

@@ -7,6 +7,7 @@ export type RunResult = {
   ok: boolean;
   stdout: string;
   stderr: string;
+  exitCode: number | null;
   durationMs: number;
   timedOut?: boolean;
 };
@@ -51,6 +52,7 @@ export async function runCode(
       ok: !timedOut && child.exitCode === 0,
       stdout: stdout.slice(0, config.maxCodeOutputChars),
       stderr: stderr.slice(0, config.maxCodeOutputChars),
+      exitCode: child.exitCode,
       durationMs: Date.now() - startedAt,
       ...(timedOut ? { timedOut: true } : {}),
     };

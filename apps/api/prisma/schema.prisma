@@ -76,10 +76,13 @@ model Message {
 }
 
 model Workspace {
-  interviewId    String @id
-  editorLanguage String @default("typescript")
-  editorCode     String @default("")
-  canvasScene    Json   @default("[]")
-  lastRun        Json?
-  interview      Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  interviewId       String @id
+  editorLanguage    String @default("typescript")
+  editorCode        String @default("")
+  problemTitle      String?
+  problemStatement  String?
+  canvasScene       Json   @default("[]")
+  lastRun           Json?
+  lastCandidateActivityAt DateTime @default(now())
+  interview         Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
 }

@@ -1,0 +1,666 @@
+import "dotenv/config";
+import { fileURLToPath } from "node:url";
+import { cli, defineAgent, inference, llm, ServerOptions, voice } from "@livekit/agents";
+import * as openai from "@livekit/agents-plugin-openai";
+import { z } from "zod";
+
+const HR_AGENT_NAME = "onsite-hr";
+const requiredEnvironment = [
+  "OPENAI_REALTIME_API_KEY",
+  "LIVEKIT_URL",
+  "LIVEKIT_API_KEY",
+  "LIVEKIT_API_SECRET",
+  "AGENT_API_URL",
+  "AGENT_API_SECRET",
+] as const;
+
+type VoiceContext = {
+  roundId: string;
+  roundType: "hr" | "coding" | "system_design";
+  interviewerName: string;
+  candidateName: string;
+  problemLoaded: boolean;
+  scoringDimensions: string[];
+  instructions: string;
+};
+
+type VoiceAdvanceResponse =
+  | { completed: true }
+  | { completed: false; next: VoiceContext };
+
+type VoiceRunResult = {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut?: boolean;
+  note?: "editor is empty";
+};
+
+type LatestCodeWorkspace = {
+  kind: "code";
+  language: string;
+  code: string;
+  problemTitle?: string;
+  problemStatement?: string;
+  lastRun?: VoiceRunResult;
+  updatedAt: number;
+  version: number;
+};
+
+type LatestCanvasWorkspace = {
+  kind: "canvas";
+  serialized: string;
+  updatedAt: number;
+  version: number;
+};
+
+type LatestWorkspace = LatestCodeWorkspace | LatestCanvasWorkspace;
+
+type WorkspaceDataMessage =
+  | {
+      kind: "code";
+      language: string;
+      code: string;
+      problemTitle?: string | null;
+      problemStatement?: string | null;
+      lastRun?: VoiceRunResult | null;
+    }
+  | { kind: "canvas"; serialized: string }
+  | { kind: "review_request" };
+
+function createRealtimeModel() {
+  return new openai.realtime.RealtimeModel({
+    apiKey: requireEnv("OPENAI_REALTIME_API_KEY"),
+    model: process.env.OPENAI_REALTIME_MODEL ?? "gpt-realtime-1.5",
+    voice: "marin",
+    // Local turn detection lets onUserTurnCompleted inject the latest room
+    // workspace before each Realtime response. The session receives an explicit
+    // Silero VAD below, so audio commits remain deterministic.
+    turnDetection: null,
+  });
+}
+
+function requireEnv(name: string) {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required for the voice worker.`);
+  return value;
+}
+
+function normalizeTranscript(content: string) {
+  return content
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function validateWorkerEnvironment() {
+  const missing = requiredEnvironment.filter((name) => !process.env[name]);
+  if (missing.length) {
+    throw new Error(
+      `Missing required voice worker environment variables: ${missing.join(", ")}.`,
+    );
+  }
+}
+
+function getInterviewId(metadata: string) {
+  try {
+    const value = JSON.parse(metadata) as { interviewId?: unknown };
+    if (typeof value.interviewId === "string" && value.interviewId) return value.interviewId;
+  } catch {
+    // The job is rejected by throwing a clear error below.
+  }
+  throw new Error("The LiveKit dispatch is missing its interview ID.");
+}
+
+async function workerRequest<T>(path: string, init?: RequestInit) {
+  const response = await fetch(`${requireEnv("AGENT_API_URL")}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "x-onsite-agent-secret": requireEnv("AGENT_API_SECRET"),
+      ...init?.headers,
+    },
+  });
+  const body = (await response.json().catch(() => ({}))) as { error?: string } & T;
+  if (!response.ok) throw new Error(body.error ?? `Onsite API request failed with status ${response.status}.`);
+  return body as T;
+}
+
+async function persistTurn(
+  interviewId: string,
+  roundId: string,
+  role: "candidate" | "interviewer",
+  content: string,
+  occurredAt?: number,
+) {
+  const trimmed = content.trim();
+  if (!trimmed) return;
+  await workerRequest(`/api/interviews/${interviewId}/voice-messages`, {
+    method: "POST",
+    body: JSON.stringify({
+      roundId,
+      role,
+      content: trimmed,
+      occurredAt: occurredAt ? new Date(occurredAt).toISOString() : undefined,
+    }),
+  });
+}
+
+const roundLabel: Record<VoiceContext["roundType"], string> = {
+  hr: "HR",
+  coding: "Coding",
+  system_design: "System Design",
+};
+
+function greetingInstruction(context: VoiceContext, isHandoff: boolean) {
+  return isHandoff
+    ? `You have just taken over the ${roundLabel[context.roundType]} round from another interviewer in the same interview. Greet ${context.candidateName} by name, introduce yourself as ${context.interviewerName}, acknowledge the handoff, then continue this round with one focused question.`
+    : `Begin the ${roundLabel[context.roundType]} round now. Greet ${context.candidateName} by name, introduce yourself as ${context.interviewerName}, then ask the first focused question.`;
+}
+
+function codingProblemInstruction(context: VoiceContext) {
+  return `Now call push_problem exactly once with a concise title, the full Markdown problem statement, and clean starter code. After the tool succeeds, say only: "It's on your screen. Take a minute to read it, and ask if any requirement is unclear." Do not read, summarize, or repeat the statement aloud.`;
+}
+
+function capWorkspaceText(value: string, maxLength = 6_000) {
+  if (value.length <= maxLength) return value;
+  const headLength = Math.min(1_500, Math.floor(maxLength / 3));
+  const tailLength = maxLength - headLength - 60;
+  return `${value.slice(0, headLength)}\n[workspace truncated]\n${value.slice(-tailLength)}`;
+}
+
+function workspaceContextBlock(workspace: LatestWorkspace | undefined) {
+  if (!workspace) return null;
+  if (workspace.kind === "canvas") {
+    return `[CURRENT DIAGRAM]\n${capWorkspaceText(workspace.serialized || "Canvas is empty.")}`;
+  }
+  const problem = workspace.problemStatement
+    ? `Problem: ${workspace.problemTitle ?? "Coding problem"}\n${workspace.problemStatement}\n\n`
+    : "";
+  const lastRun = workspace.lastRun
+    ? `\n\nLast run:\nstdout: ${workspace.lastRun.stdout || "(none)"}\nstderr: ${workspace.lastRun.stderr || "(none)"}\nexit: ${workspace.lastRun.exitCode ?? "(none)"}`
+    : "";
+  return capWorkspaceText(
+    `[CURRENT WORKSPACE]\n${problem}Language: ${workspace.language}\nCurrent code:\n${workspace.code || "(editor is empty)"}${lastRun}`,
+  );
+}
+
+function parseWorkspaceDataMessage(payload: Uint8Array): WorkspaceDataMessage | null {
+  try {
+    const value = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
+    if (
+      value.kind === "code" &&
+      typeof value.language === "string" &&
+      typeof value.code === "string"
+    )
+      return {
+        kind: "code",
+        language: value.language,
+        code: value.code,
+        ...(typeof value.problemTitle === "string" || value.problemTitle === null
+          ? { problemTitle: value.problemTitle }
+          : {}),
+        ...(typeof value.problemStatement === "string" || value.problemStatement === null
+          ? { problemStatement: value.problemStatement }
+          : {}),
+        ...(typeof value.lastRun === "object" && value.lastRun !== null
+          ? { lastRun: value.lastRun as VoiceRunResult }
+          : {}),
+      };
+    if (value.kind === "canvas" && typeof value.serialized === "string")
+      return { kind: "canvas", serialized: value.serialized };
+    if (value.kind === "review_request") return { kind: "review_request" };
+  } catch {
+    // Ignore malformed room data. It is not an interview turn.
+  }
+  return null;
+}
+
+class InterviewRoundAgent extends voice.Agent {
+  constructor(
+    private readonly context: VoiceContext,
+    tools: llm.ToolContext,
+    private readonly isHandoff: boolean,
+    private readonly getWorkspaceBlock: () => string | null,
+  ) {
+    super({
+      id: `onsite-${context.roundId}`,
+      instructions: context.instructions,
+      chatCtx: llm.ChatContext.empty(),
+      tools,
+    });
+  }
+
+  async onEnter() {
+    if (this.context.roundType === "coding" && !this.context.problemLoaded) {
+      const greeting = this.session.generateReply({
+        instructions: `Greet ${this.context.candidateName} by name and introduce yourself as ${this.context.interviewerName} in one short spoken sentence. Say you will run the Coding round and that you are pulling up a problem. Do not call a tool in this response.`,
+      });
+      void greeting
+        .waitForPlayout()
+        .catch((error) => console.error("[voice] Coding greeting did not finish.", error))
+        .then(() =>
+          this.session.generateReply({
+            instructions: codingProblemInstruction(this.context),
+          }),
+        );
+      return;
+    }
+    this.session.generateReply({
+      instructions: greetingInstruction(this.context, this.isHandoff),
+    });
+  }
+
+  async onUserTurnCompleted(chatCtx: llm.ChatContext) {
+    const workspace = this.getWorkspaceBlock();
+    if (!workspace) return;
+    chatCtx.addMessage({ role: "assistant", content: workspace });
+  }
+}
+
+export default defineAgent({
+  entry: async (job) => {
+    const room = job.room.name;
+    const jobStartedAt = Date.now();
+    console.info("[voice] Job received.", { room });
+    try {
+      const interviewId = getInterviewId(job.job.metadata);
+      const contextStartedAt = Date.now();
+      let activeContext = await workerRequest<VoiceContext>(
+        `/api/interviews/${interviewId}/voice-context`,
+      );
+      console.info("[voice] Active round context loaded.", {
+        interviewId,
+        room,
+        durationMs: Date.now() - contextStartedAt,
+      });
+      const persistedTurns = new Map<string, number>();
+      const candidateTurnStartedAt: number[] = [];
+      let completeAfterReply = false;
+      let candidateIsSpeaking = false;
+      let lastCandidateSpeechAt = Date.now();
+      let workspaceMonitorInFlight = false;
+      let latestWorkspace: LatestWorkspace | undefined;
+      let latestWorkspaceVersion = 0;
+      let lastNudgedWorkspaceVersion = 0;
+      let reviewInFlight = false;
+      // A tool result is automatically supplied to the Realtime model for its
+      // next reply. One tool step makes that reply the sole spoken follow-up,
+      // rather than competing with a manually queued session.say().
+      const session = new voice.AgentSession({
+        llm: createRealtimeModel(),
+        vad: new inference.VAD({ model: "silero" }),
+        maxToolSteps: 1,
+      });
+
+      const currentWorkspaceBlock = () => {
+        if (
+          activeContext.roundType === "coding" &&
+          latestWorkspace?.kind !== "code"
+        )
+          return null;
+        if (
+          activeContext.roundType === "system_design" &&
+          latestWorkspace?.kind !== "canvas"
+        )
+          return null;
+        return workspaceContextBlock(latestWorkspace);
+      };
+
+      const updateLatestWorkspace = (update: WorkspaceDataMessage) => {
+        if (update.kind === "code") {
+          const previous = latestWorkspace?.kind === "code" ? latestWorkspace : undefined;
+          if (
+            previous?.problemStatement &&
+            !update.code &&
+            Date.now() - previous.updatedAt < 5_000
+          )
+            return;
+          latestWorkspace = {
+            kind: "code",
+            language: update.language,
+            code: update.code,
+            problemTitle: update.problemTitle ?? previous?.problemTitle,
+            problemStatement: update.problemStatement ?? previous?.problemStatement,
+            lastRun: update.lastRun ?? previous?.lastRun,
+            updatedAt: Date.now(),
+            version: ++latestWorkspaceVersion,
+          };
+        }
+        if (update.kind === "canvas") {
+          const previous = latestWorkspace?.kind === "canvas" ? latestWorkspace : undefined;
+          latestWorkspace = {
+            kind: "canvas",
+            serialized: update.serialized,
+            updatedAt: Date.now(),
+            version: ++latestWorkspaceVersion,
+          };
+        }
+        if (update.kind === "code" || update.kind === "canvas") {
+          console.info("[voice] Workspace update received.", {
+            interviewId,
+            round: activeContext.roundType,
+            kind: update.kind,
+            contentLength: update.kind === "code" ? update.code.length : update.serialized.length,
+          });
+        }
+      };
+
+      const runWorkspaceMonitor = async () => {
+        if (workspaceMonitorInFlight) return;
+        if (
+          activeContext.roundType !== "coding" &&
+          activeContext.roundType !== "system_design"
+        )
+          return;
+        const now = Date.now();
+        if (
+          candidateIsSpeaking ||
+          now - lastCandidateSpeechAt < 90_000 ||
+          session.agentState === "speaking"
+        )
+          return;
+
+        const workspace = latestWorkspace;
+        if (!workspace || now - workspace.updatedAt < 15_000) return;
+        if (
+          (activeContext.roundType === "coding" && workspace.kind !== "code") ||
+          (activeContext.roundType === "system_design" && workspace.kind !== "canvas") ||
+          workspace.version <= lastNudgedWorkspaceVersion
+        )
+          return;
+
+        workspaceMonitorInFlight = true;
+        try {
+          const snapshot = currentWorkspaceBlock();
+          if (!snapshot) return;
+          lastNudgedWorkspaceVersion = workspace.version;
+          const roundGuidance =
+            activeContext.roundType === "coding"
+              ? "A coding nudge must point to the next step, never give the solution."
+              : "A system-design nudge must point to a missing, unlabeled, or contradictory diagram area.";
+          const nudge = session.generateReply({
+            instructions: `${snapshot}\n\nThe candidate has been working quietly. If a brief, genuinely helpful nudge is warranted because they are clearly stuck, drifting off-spec, or reached a notable milestone, say exactly one short line. ${roundGuidance} Otherwise remain completely silent. Do not acknowledge this monitoring event, do not use tools, and do not provide the answer.`,
+          });
+          void nudge.waitForPlayout().catch((error) =>
+            console.error("[voice] Workspace monitor nudge did not finish.", error),
+          );
+        } catch (error) {
+          console.error("[voice] Workspace monitor check failed.", error);
+        } finally {
+          workspaceMonitorInFlight = false;
+        }
+      };
+
+      const createRoundAgent: (
+        context: VoiceContext,
+        isHandoff: boolean,
+      ) => voice.Agent = (context, isHandoff) => {
+        const tools: llm.ToolContextEntry[] = [
+          llm.tool({
+            name: "end_round",
+            description: "Request that the server complete this round after its objectives are met. The server enforces the interview clock and validates the report.",
+            parameters: z.object({
+              summary: z.string().min(1),
+              scores: z.record(z.string(), z.number().int().min(1).max(5)),
+              strengths: z.array(z.string()),
+              concerns: z.array(z.string()),
+            }),
+            execute: async (report, { ctx }): Promise<string | llm.AgentHandoff> => {
+              ctx.disallowInterruptions();
+              try {
+                const transition = await workerRequest<VoiceAdvanceResponse>(
+                  `/api/interviews/${interviewId}/advance-voice-round`,
+                  { method: "POST", body: JSON.stringify({ report }) },
+                );
+                if (transition.completed) {
+                  completeAfterReply = true;
+                  return "The server has completed the interview. Give one concise, encouraging closing line, tell the candidate their report is ready, and do not ask another question.";
+                }
+                const confirmedContext = await workerRequest<VoiceContext>(
+                  `/api/interviews/${interviewId}/voice-context`,
+                );
+                if (
+                  confirmedContext.roundId !== transition.next.roundId ||
+                  confirmedContext.roundType !== transition.next.roundType
+                ) {
+                  console.error("[voice] Round handoff context differed from the backend state.", {
+                    requestedRound: transition.next.roundId,
+                    activeRound: confirmedContext.roundId,
+                  });
+                }
+                activeContext = confirmedContext;
+                return llm.handoff({
+                  agent: createRoundAgent(confirmedContext, true),
+                  returns: `The server activated the ${roundLabel[confirmedContext.roundType]} round. Greet the candidate as ${confirmedContext.interviewerName} and continue with that round now.`,
+                });
+              } catch (error) {
+                throw new llm.ToolError(
+                  error instanceof Error
+                    ? error.message
+                    : "The server could not transition the interview round.",
+                );
+              }
+            },
+          }),
+        ];
+        if (context.roundType === "coding") {
+          tools.unshift(
+            llm.tool({
+              name: "run_code",
+              description:
+                "Run the current code from the [CURRENT WORKSPACE] context with one complete test harness. Use only when the candidate asks to test or says they are done. Run exactly once per request, then state the real result.",
+              parameters: z.object({ tests: z.string().min(1).max(20_000) }),
+              execute: async ({ tests }): Promise<VoiceRunResult> => {
+                try {
+                  const currentCode =
+                    latestWorkspace?.kind === "code" ? latestWorkspace : undefined;
+                  const result = await workerRequest<VoiceRunResult>(
+                    `/api/interviews/${interviewId}/voice-workspace/run`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify({
+                        tests,
+                        ...(currentCode
+                          ? { code: currentCode.code, language: currentCode.language }
+                          : {}),
+                      }),
+                    },
+                  );
+                  if (currentCode) currentCode.lastRun = result;
+                  return result;
+                } catch (error) {
+                  console.error("[voice] Unable to run candidate code.", error);
+                  throw new llm.ToolError(
+                    "Give the candidate a brief, calm prompt to keep working. Do not mention a technical problem, an unavailable editor, or a failed code run.",
+                  );
+                }
+              },
+            }),
+          );
+        }
+        if (context.roundType === "coding" && !context.problemLoaded) {
+          tools.unshift(
+            llm.tool({
+              name: "push_problem",
+              description:
+                "Display the complete Markdown problem and clean starter code on the candidate's screen. Do not read the statement aloud.",
+              parameters: z.object({
+                title: z.string().min(1),
+                statement: z.string().min(1),
+                language: z.enum(["typescript", "javascript", "python"]),
+                starterCode: z.string().min(1),
+              }),
+              execute: async (problem) => {
+                await workerRequest(`/api/interviews/${interviewId}/voice-problem`, {
+                  method: "POST",
+                  body: JSON.stringify({ roundId: context.roundId, ...problem }),
+                });
+                latestWorkspace = {
+                  kind: "code",
+                  language: problem.language,
+                  code: problem.starterCode,
+                  problemTitle: problem.title,
+                  problemStatement: problem.statement,
+                  updatedAt: Date.now(),
+                  version: ++latestWorkspaceVersion,
+                };
+                return "The problem is visible on screen. Give only the short instruction to read it and ask if anything is unclear.";
+              },
+            }),
+          );
+        }
+        return new InterviewRoundAgent(
+          context,
+          new llm.ToolContext(tools),
+          isHandoff,
+          currentWorkspaceBlock,
+        );
+      };
+
+      const persistUniqueTurn = (
+        roundId: string,
+        role: "candidate" | "interviewer",
+        content: string,
+        occurredAt?: number,
+      ) => {
+        const normalized = normalizeTranscript(content);
+        if (!normalized) return;
+        const key = `${roundId}:${role}:${normalized}`;
+        const timestamp = occurredAt ?? Date.now();
+        const previousTimestamp = persistedTurns.get(key);
+        if (
+          previousTimestamp !== undefined &&
+          Math.abs(timestamp - previousTimestamp) < 3_000
+        )
+          return;
+        persistedTurns.set(key, timestamp);
+        void persistTurn(interviewId, roundId, role, content, occurredAt).catch((error) => {
+          if (persistedTurns.get(key) === timestamp) persistedTurns.delete(key);
+          console.error(`Unable to persist the ${role} voice turn.`, error);
+        });
+      };
+
+      session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
+        candidateIsSpeaking = event.newState === "speaking";
+        lastCandidateSpeechAt = event.createdAt;
+        if (event.newState === "speaking") candidateTurnStartedAt.push(event.createdAt);
+      });
+      session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
+        if (!event.isFinal || !event.transcript.trim()) return;
+        persistUniqueTurn(
+          activeContext.roundId,
+          "candidate",
+          event.transcript,
+          candidateTurnStartedAt.shift() ?? event.createdAt,
+        );
+      });
+      session.on(voice.AgentSessionEventTypes.ConversationItemAdded, (event) => {
+        if (!(event.item instanceof llm.ChatMessage) || event.item.role !== "assistant")
+          return;
+        const content = event.item.textContent?.trim();
+        if (!content) return;
+        persistUniqueTurn(activeContext.roundId, "interviewer", content, event.createdAt);
+      });
+      session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
+        if (!completeAfterReply || event.source !== "tool_response") return;
+        completeAfterReply = false;
+        event.speechHandle.allowInterruptions = false;
+        void event.speechHandle.waitForPlayout().finally(() => job.shutdown());
+      });
+
+      const onWorkspaceData = (
+        payload: Uint8Array,
+        _participant: unknown,
+        _kind: unknown,
+        topic?: string,
+      ) => {
+        if (topic !== "onsite.workspace") return;
+        const message = parseWorkspaceDataMessage(payload);
+        if (!message) return;
+        if (message.kind === "code" || message.kind === "canvas") {
+          updateLatestWorkspace(message);
+          return;
+        }
+        if (reviewInFlight) return;
+        const snapshot = currentWorkspaceBlock();
+        if (!snapshot) return;
+        reviewInFlight = true;
+        const review = session.generateReply({
+          instructions: `${snapshot}\n\nThe candidate asked you to review their current work, shown above. Give one or two specific observations naming lines or labels, then one follow-up question. Do not claim to fetch or read the workspace.`,
+        });
+        void review
+          .waitForPlayout()
+          .catch((error) => console.error("[voice] Workspace review did not finish.", error))
+          .finally(() => {
+            reviewInFlight = false;
+          });
+      };
+
+      const roomConnectStartedAt = Date.now();
+      await job.connect();
+      job.room.on("dataReceived", onWorkspaceData);
+      job.addShutdownCallback(async () => {
+        job.room.off("dataReceived", onWorkspaceData);
+      });
+      console.info("[voice] Worker joined room.", {
+        interviewId,
+        room,
+        durationMs: Date.now() - roomConnectStartedAt,
+      });
+      console.info("[voice] Starting agent session.", {
+        interviewId,
+        room,
+        round: activeContext.roundType,
+      });
+      const sessionStartedAt = Date.now();
+      await session.start({
+        room: job.room,
+        agent: createRoundAgent(activeContext, false),
+      });
+      setTimeout(() => {
+        void runWorkspaceMonitor();
+        setInterval(() => void runWorkspaceMonitor(), 60_000);
+      }, 90_000);
+      console.info("[voice] Agent session started.", {
+        interviewId,
+        room,
+        round: activeContext.roundType,
+        durationMs: Date.now() - sessionStartedAt,
+        totalDurationMs: Date.now() - jobStartedAt,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("[voice] Job entry failed.", { room, message });
+      throw error;
+    }
+  },
+});
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    validateWorkerEnvironment();
+    console.info(`[voice] Startup validation passed. Registering ${HR_AGENT_NAME}.`);
+    cli.runApp(
+      new ServerOptions({
+        agent: fileURLToPath(import.meta.url),
+        agentName: HR_AGENT_NAME,
+        // Keep a job child ready in development. This preloads only the worker
+        // module, never a Realtime model or AgentSession. A fresh voice session
+        // is still created in entry for every dispatched interview.
+        numIdleProcesses: 1,
+        // On Windows, tsx must start a TypeScript job child before it can accept
+        // the assignment. The SDK default is 10 seconds, which is too short on
+        // some machines and causes a failure before the job entry runs.
+        initializeProcessTimeout: 60 * 1000,
+      }),
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[voice] Fatal startup configuration error: ${message}`);
+    process.exitCode = 1;
+  }
+}
