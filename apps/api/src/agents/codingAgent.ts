@@ -6,8 +6,9 @@ import type {
 import { config, requireOpenAiApiKey } from "../config";
 import type { RoundContext } from "../repositories/interviewRepository";
 import type { RunResult } from "../services/codeRunner";
-import { normalizeInterviewContent } from "../lib/content";
+import { normalizeCodeContent, normalizeInterviewContent } from "../lib/content";
 import { buildCodingSkill } from "./skills/coding";
+import { serializeCanvas } from "./systemDesignAgent";
 
 const codingTools: FunctionTool[] = [
   {
@@ -26,8 +27,24 @@ const codingTools: FunctionTool[] = [
           enum: ["typescript", "javascript", "python"],
         },
         starterCode: { type: "string" },
+        sampleTests: {
+          type: "array",
+          description:
+            "2 to 4 runnable examples for the candidate's Test cases panel. Each code is one self-contained statement that calls the solution with the input and prints only the result; expectedOutput is the exact printed text.",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              input: { type: "string" },
+              expectedOutput: { type: "string" },
+              code: { type: "string" },
+            },
+            required: ["name", "input", "expectedOutput", "code"],
+            additionalProperties: false,
+          },
+        },
       },
-      required: ["title", "statement", "language", "starterCode"],
+      required: ["title", "statement", "language", "starterCode", "sampleTests"],
       additionalProperties: false,
     },
   },
@@ -114,12 +131,40 @@ const codingTools: FunctionTool[] = [
 ];
 
 type ToolCall = ResponseFunctionToolCall;
+export type CodingSampleTest = {
+  name: string;
+  input: string;
+  expectedOutput: string;
+  code: string;
+};
 export type CodingProblem = {
   title: string;
   statement: string;
   language: string;
   starterCode: string;
+  sampleTests: CodingSampleTest[];
 };
+
+export function sanitizeSampleTests(raw: unknown): CodingSampleTest[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === "object" && item !== null,
+    )
+    .map((item) => ({
+      name: typeof item.name === "string" ? item.name.trim() : "",
+      input: typeof item.input === "string" ? item.input.trim() : "",
+      expectedOutput:
+        typeof item.expectedOutput === "string" ? item.expectedOutput.trim() : "",
+      code:
+        typeof item.code === "string"
+          ? normalizeCodeContent(item.code).trim()
+          : "",
+    }))
+    .filter((test) => test.name && test.code && test.expectedOutput)
+    .slice(0, 5);
+}
 export type CodingTurn = {
   message?: string;
   problem?: CodingProblem;
@@ -168,7 +213,7 @@ function isRunnableStarterCode(code: string) {
 }
 
 function normalizeStarterCode(code: string) {
-  const normalized = normalizeInterviewContent(code);
+  const normalized = normalizeCodeContent(code);
   if (normalized.includes("\n")) return normalized;
   return normalized
     .replace(/;\s*/g, ";\n")
@@ -208,6 +253,7 @@ async function requestCodingProblem(
     title: normalizeInterviewContent(parsed.title).trim(),
     statement: normalizeProblemStatement(parsed.statement),
     starterCode: normalizeStarterCode(parsed.starterCode),
+    sampleTests: sanitizeSampleTests(parsed.sampleTests),
   };
   if (
     !problem.language ||
@@ -226,20 +272,20 @@ export async function createCodingStart(
   context: RoundContext,
 ): Promise<{ problem: CodingProblem; message: string }> {
   const problemInstruction =
-    "Start the coding round. First call push_problem with a short title, a complete Markdown statement, and executable starter code. Use real newline characters only. Never use HTML tags such as <br>, <br/>, <p>, or </p>. statement must include a clear description, a Constraints section, and an Example section with sample input and output. starterCode must be actual multi-line TypeScript, not a title, pseudocode, comments, or problem prose. Include a typed function signature, a minimal implementation scaffold, and one console.log example that runs without external packages. Do not call another tool.";
+    "Start the coding round. First call push_problem with a short title, a complete Markdown statement, and executable starter code. Use real newline characters only. Never use HTML tags such as <br>, <br/>, <p>, or </p>. statement must include a clear description, a Constraints section, and an Example section with sample input and output. starterCode must be actual multi-line TypeScript, not a title, pseudocode, comments, or problem prose. Include a typed function signature, a minimal implementation scaffold, and one console.log example that runs without external packages. Also include 2 to 4 sampleTests following the SAMPLE_TESTS rules: each code is one statement that calls the solution and prints only the result, with the exact expectedOutput. Do not call another tool.";
   let problem: CodingProblem;
   try {
     problem = await requestCodingProblem(context, problemInstruction);
   } catch {
     problem = await requestCodingProblem(
       context,
-      "Retry the problem. The previous response was invalid. Return a title, Markdown statement with explicit **Constraints** and **Example** headings, plus executable TypeScript starter code containing a typed declaration and console.log example.",
+      "Retry the problem. The previous response was invalid. Return a title, Markdown statement with explicit **Constraints** and **Example** headings, executable TypeScript starter code containing a typed declaration and console.log example, plus 2 to 4 sampleTests where each code statement prints only the result and expectedOutput is the exact printed text.",
     );
   }
   const greetingResponse = await client().responses.create({
     model: config.model,
     instructions: buildCodingSkill(context),
-    input: `The problem titled ${problem.title} is now visible on screen. Greet ${context.interview.candidateName} as Mateo and say, in one short sentence, that the problem is on screen and they should read it and ask if any requirement is unclear. Do not restate, summarize, or read the problem aloud.`,
+    input: `The problem titled ${problem.title} is now visible on screen. Greet ${context.interview.candidateName} as Mateo and say, in one short sentence, that they should read it, then explain their approach and edge cases before writing code. Do not restate, summarize, or read the problem aloud.`,
     tools: codingTools,
     tool_choice: { type: "function", name: "send_message" },
     parallel_tool_calls: false,
@@ -289,7 +335,20 @@ export async function createCodingReply(
         {
           type: "function_call_output",
           call_id: call.call_id,
-          output: JSON.stringify(context.workspace),
+          output: JSON.stringify(
+            context.workspace
+              ? {
+                  problemTitle: context.workspace.problemTitle,
+                  editorLanguage: context.workspace.editorLanguage,
+                  editorCode: context.workspace.editorCode,
+                  canvas:
+                    serializeCanvas(
+                      (context.workspace.canvasScene ?? []) as unknown[],
+                    ) || "Canvas is empty.",
+                  lastRun: context.workspace.lastRun,
+                }
+              : null,
+          ),
         },
       ],
       tools: turnTools,
@@ -355,6 +414,7 @@ export async function createCodingReply(
       statement: normalizeProblemStatement(args.statement),
       language: args.language,
       starterCode: normalizeStarterCode(args.starterCode),
+      sampleTests: sanitizeSampleTests(args.sampleTests),
     };
     const followup = await client().responses.create({
       model: config.model,
@@ -391,7 +451,7 @@ export async function summarizeCodingRun(
   const response = await client().responses.create({
     model: config.model,
     instructions: buildCodingSkill(context),
-    input: `The sandbox produced this real result: ${JSON.stringify(result)}. Explain it briefly and give the next best step.`,
+    input: `The sandbox produced this real result: ${JSON.stringify(result)}. Report it factually and briefly: which inputs passed and which failed, with the actual versus expected output. Do not explain the cause, do not suggest the fix, and do not reveal the next step. End by asking the candidate one question about what they think is happening, following your HINT POLICY.`,
     tools: codingTools,
     tool_choice: { type: "function", name: "send_message" },
     parallel_tool_calls: false,

@@ -14,6 +14,62 @@ export type RunResult = {
 
 type SupportedLanguage = "javascript" | "typescript" | "python";
 
+export type SampleTest = {
+  name: string;
+  input: string;
+  expectedOutput: string;
+  code: string;
+};
+
+export type SampleTestResult = {
+  name: string;
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  passed: boolean;
+  error?: string;
+};
+
+export function parseSampleTests(raw: unknown): SampleTest[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is SampleTest =>
+      typeof item === "object" &&
+      item !== null &&
+      typeof (item as SampleTest).name === "string" &&
+      typeof (item as SampleTest).input === "string" &&
+      typeof (item as SampleTest).expectedOutput === "string" &&
+      typeof (item as SampleTest).code === "string" &&
+      (item as SampleTest).code.trim().length > 0,
+  );
+}
+
+export async function runSampleTests(
+  candidateCode: string,
+  language: string | undefined,
+  tests: SampleTest[],
+): Promise<SampleTestResult[]> {
+  const results: SampleTestResult[] = [];
+  for (const test of tests) {
+    const run = await runCode(`${candidateCode}\n\n${test.code}`, language);
+    const actualOutput = run.stdout.trim();
+    const failure = run.timedOut
+      ? "Timed out."
+      : !run.ok && run.stderr.trim()
+        ? run.stderr.trim()
+        : undefined;
+    results.push({
+      name: test.name,
+      input: test.input,
+      expectedOutput: test.expectedOutput,
+      actualOutput,
+      passed: run.ok && actualOutput === test.expectedOutput.trim(),
+      ...(failure ? { error: failure } : {}),
+    });
+  }
+  return results;
+}
+
 function normalizeLanguage(language: string | undefined): SupportedLanguage {
   if (language === "python") return "python";
   if (language === "javascript") return "javascript";

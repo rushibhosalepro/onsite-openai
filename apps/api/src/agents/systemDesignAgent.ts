@@ -53,8 +53,11 @@ export function serializeCanvas(scene: unknown[]) {
   const arrows = elements
     .filter((element) => element.type === "arrow")
     .map((element) => `${labelFor(bindingElementId(element.startBinding))} -> ${labelFor(bindingElementId(element.endBinding))}`);
+  const standaloneText = elements
+    .filter((element) => element.type === "text" && typeof element.containerId !== "string")
+    .map((element) => `text: ${textFor(element) ?? "(unlabeled)"}`);
 
-  return [...shapes, ...arrows].join("\n");
+  return [...shapes, ...arrows, ...standaloneText].join("\n");
 }
 
 const scoreProperties = Object.fromEntries(

@@ -13,12 +13,27 @@ export type Message = {
   content: string;
   createdAt: string;
 };
+export type SampleTest = {
+  name: string;
+  input: string;
+  expectedOutput: string;
+  code: string;
+};
+export type SampleTestResult = {
+  name: string;
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  passed: boolean;
+  error?: string;
+};
 export type Workspace = {
   editorLanguage: string;
   editorCode: string;
   problemTitle: string | null;
   problemStatement: string | null;
   canvasScene: unknown[];
+  sampleTests: SampleTest[] | null;
   lastRun: {
     stdout?: string;
     stderr?: string;
@@ -93,6 +108,12 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(workspace),
+    }),
+  runTests: (id: string, code: string, language: string) =>
+    request<{ results: SampleTestResult[] }>(`/api/interviews/${id}/run-tests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, language }),
     }),
   runCode: (id: string, code: string, language: string) =>
     request<Workspace["lastRun"]>(`/api/interviews/${id}/run`, {

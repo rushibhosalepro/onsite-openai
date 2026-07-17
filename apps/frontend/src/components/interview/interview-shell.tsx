@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   BarVisualizer,
@@ -13,7 +13,9 @@ import {
 } from "@livekit/components-react";
 import { ConnectionState, ParticipantEvent, RoomEvent } from "livekit-client";
 import {
+  CheckCircle2,
   Code2,
+  FlaskConical,
   LoaderCircle,
   MessageSquareText,
   Play,
@@ -21,9 +23,16 @@ import {
   Timer,
   Workflow,
   X,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, type Interview, type Message, type Workspace } from "@/lib/api";
+import {
+  api,
+  type Interview,
+  type Message,
+  type SampleTestResult,
+  type Workspace,
+} from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -44,6 +53,7 @@ const roundLabel = (type: string) =>
 
 const workspaceTopic = "onsite.workspace";
 const workspaceEncoder = new TextEncoder();
+const workspaceHeartbeatMs = 15_000;
 
 type VoiceWorkspaceUpdate =
   | {
@@ -97,47 +107,58 @@ function serializeCanvasForVoice(scene: unknown[]) {
       (element) =>
         `${labelFor(bindingId(element.startBinding))} -> ${labelFor(bindingId(element.endBinding))}`,
     );
-  return [...shapes, ...arrows].join("\n");
+  const standaloneText = elements
+    .filter((element) => element.type === "text" && typeof element.containerId !== "string")
+    .map((element) => `text: ${labelFor(typeof element.id === "string" ? element.id : undefined)}`);
+  return [...shapes, ...arrows, ...standaloneText].join("\n");
 }
 
 function sameCanvasScene(left: unknown[], right: unknown[]) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function workspaceUpdateForVoice(
+  activeRoundType: "hr" | "coding" | "system_design" | undefined,
+  workspace: Workspace | null,
+): VoiceWorkspaceUpdate | null {
+  if (!workspace) return null;
+  if (activeRoundType === "coding") {
+    return {
+      kind: "code",
+      language: workspace.editorLanguage,
+      code: workspace.editorCode,
+      problemTitle: workspace.problemTitle,
+      problemStatement: workspace.problemStatement,
+      lastRun: workspace.lastRun,
+    };
+  }
+  if (activeRoundType === "system_design") {
+    return { kind: "canvas", serialized: serializeCanvasForVoice(workspace.canvasScene) };
+  }
+  return null;
+}
+
 function VoiceWorkspacePublisher({
   activeRoundType,
   workspace,
+  workspaceRef,
 }: {
   activeRoundType?: "hr" | "coding" | "system_design";
   workspace: Workspace;
+  workspaceRef: { current: Workspace | null };
 }) {
   const room = useRoomContext();
   const { localParticipant } = useLocalParticipant();
   const previousRoundType = useRef(activeRoundType);
   const previousProblemStatement = useRef(workspace.problemStatement);
-
-  const update = useMemo<VoiceWorkspaceUpdate | null>(() => {
-    if (activeRoundType === "coding") {
-      return {
-        kind: "code",
-        language: workspace.editorLanguage,
-        code: workspace.editorCode,
-        problemTitle: workspace.problemTitle,
-        problemStatement: workspace.problemStatement,
-        lastRun: workspace.lastRun,
-      };
-    }
-    if (activeRoundType === "system_design") {
-      return {
-        kind: "canvas",
-        serialized: serializeCanvasForVoice(workspace.canvasScene),
-      };
-    }
-    return null;
-  }, [activeRoundType, workspace]);
+  const update = useMemo(
+    () => workspaceUpdateForVoice(activeRoundType, workspace),
+    [activeRoundType, workspace],
+  );
 
   const publish = useCallback(
-    async (next: VoiceWorkspaceUpdate | null = update) => {
+    async () => {
+      const next = workspaceUpdateForVoice(activeRoundType, workspaceRef.current);
       if (!next || room.state !== ConnectionState.Connected) return;
       try {
         await localParticipant.publishData(
@@ -145,29 +166,41 @@ function VoiceWorkspacePublisher({
           { reliable: true, topic: workspaceTopic },
         );
         console.info("[voice] Published workspace update.", {
+          round: activeRoundType,
           kind: next.kind,
           length: next.kind === "code" ? next.code.length : next.serialized.length,
+          preview: next.kind === "canvas" ? next.serialized.slice(0, 240) : undefined,
         });
       } catch (error) {
         console.warn("[voice] Unable to publish workspace update.", error);
       }
     },
-    [localParticipant, room.state, update],
+    [activeRoundType, localParticipant, room, workspaceRef],
   );
 
   useEffect(() => {
     const publishCurrentWorkspace = () => void publish();
     room.on(RoomEvent.Connected, publishCurrentWorkspace);
+    room.on(RoomEvent.ParticipantConnected, publishCurrentWorkspace);
+    room.on(RoomEvent.Reconnected, publishCurrentWorkspace);
     if (room.state === ConnectionState.Connected) publishCurrentWorkspace();
     return () => {
       room.off(RoomEvent.Connected, publishCurrentWorkspace);
+      room.off(RoomEvent.ParticipantConnected, publishCurrentWorkspace);
+      room.off(RoomEvent.Reconnected, publishCurrentWorkspace);
     };
   }, [publish, room]);
 
   useEffect(() => {
     if (!update) return;
+    const heartbeat = window.setInterval(() => void publish(), workspaceHeartbeatMs);
+    return () => window.clearInterval(heartbeat);
+  }, [publish, update]);
+
+  useEffect(() => {
+    if (!update) return;
     const delay = update.kind === "code" ? 750 : 1_000;
-    const timer = window.setTimeout(() => void publish(update), delay);
+    const timer = window.setTimeout(() => void publish(), delay);
     return () => window.clearTimeout(timer);
   }, [publish, update]);
 
@@ -192,7 +225,7 @@ function VoiceWorkspacePublisher({
   return null;
 }
 
-function CanvasWorkspace({
+const CanvasWorkspace = memo(function CanvasWorkspace({
   initialScene,
   onLiveChange,
   onPersist,
@@ -209,9 +242,19 @@ function CanvasWorkspace({
       const scene = [...elements];
       if (sameCanvasScene(latestScene.current, scene)) return;
       latestScene.current = scene;
+      console.info("[canvas] Local scene changed.", {
+        elements: scene.length,
+        preview: serializeCanvasForVoice(scene).slice(0, 240),
+      });
       onLiveChange(scene);
       if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => onPersist(scene), 500);
+      saveTimer.current = setTimeout(() => {
+        console.info("[canvas] Persisting scene.", {
+          elements: scene.length,
+          preview: serializeCanvasForVoice(scene).slice(0, 240),
+        });
+        onPersist(scene);
+      }, 500);
     },
     [onLiveChange, onPersist],
   );
@@ -221,13 +264,9 @@ function CanvasWorkspace({
     },
     [],
   );
-  useEffect(() => {
-    if (!sameCanvasScene(latestScene.current, initialScene)) {
-      latestScene.current = initialScene;
-    }
-  }, [initialScene]);
   return <Excalidraw initialData={initialData.current} onChange={persist} />;
-}
+}, (previous, next) =>
+  previous.onLiveChange === next.onLiveChange && previous.onPersist === next.onPersist);
 
 function InterviewMessage({
   role,
@@ -309,6 +348,23 @@ function Transcript({ messages }: { messages: Message[] }) {
   );
 }
 
+function normalizeTranscriptContent(content: string) {
+  return content
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function isFinalTranscription(stream: ReturnType<typeof useTranscriptions>[number]) {
+  const value = stream.streamInfo.attributes?.["lk.transcription_final"];
+  return value === "true";
+}
+
+function transcriptSegmentKey(stream: ReturnType<typeof useTranscriptions>[number]) {
+  return `${stream.participantInfo.identity}:${stream.streamInfo.attributes?.["lk.segment_id"] ?? stream.streamInfo.id}`;
+}
+
 function LiveTranscript({
   savedMessages,
   onTranscriptFinal,
@@ -324,6 +380,22 @@ function LiveTranscript({
   const [candidateTimestampByStream, setCandidateTimestampByStream] = useState<
     Record<string, number>
   >({});
+  const visibleStreams = useMemo(() => {
+    const streamsBySegment = new Map<string, (typeof streams)[number]>();
+    for (const stream of streams) {
+      if (!stream.text.trim()) continue;
+      const key = transcriptSegmentKey(stream);
+      const current = streamsBySegment.get(key);
+      if (
+        !current ||
+        isFinalTranscription(stream) ||
+        stream.text.length >= current.text.length
+      ) {
+        streamsBySegment.set(key, stream);
+      }
+    }
+    return [...streamsBySegment.values()];
+  }, [streams]);
 
   useEffect(() => {
     let activeTurnStartedAt: number | null = null;
@@ -345,7 +417,7 @@ function LiveTranscript({
   }, [localParticipant]);
 
   useEffect(() => {
-    const candidateStreams = streams.filter(
+    const candidateStreams = visibleStreams.filter(
       (stream) => stream.participantInfo.identity === localParticipant.identity,
     );
     setCandidateTimestampByStream((current) => {
@@ -360,24 +432,22 @@ function LiveTranscript({
       }
       return changed ? next : current;
     });
-  }, [candidateTurnVersion, localParticipant.identity, streams]);
+  }, [candidateTurnVersion, localParticipant.identity, visibleStreams]);
 
   useEffect(() => {
-    const newCompletedStream = streams.some((stream) => {
+    const newCompletedStream = visibleStreams.some((stream) => {
       if (!stream.text.trim() || refreshedStreamIds.current.has(stream.streamInfo.id))
         return false;
-      const isFinal =
-        stream.streamInfo.attributes?.["lk.transcription_final"] === "true";
-      if (!isFinal) return false;
+      if (!isFinalTranscription(stream)) return false;
       refreshedStreamIds.current.add(stream.streamInfo.id);
       return true;
     });
     if (!newCompletedStream) return;
     const timer = window.setTimeout(onTranscriptFinal, 600);
     return () => window.clearTimeout(timer);
-  }, [onTranscriptFinal, streams]);
+  }, [onTranscriptFinal, visibleStreams]);
 
-  const liveMessages: Message[] = streams.filter((stream) => stream.text.trim()).map((stream) => {
+  const liveMessages: Message[] = visibleStreams.map((stream) => {
     const role =
       stream.participantInfo.identity === localParticipant.identity
         ? "candidate"
@@ -396,19 +466,31 @@ function LiveTranscript({
 
   const savedByContent = new Map<string, Message[]>();
   for (const message of savedMessages) {
-    const key = `${message.role}:${message.content.trim().replace(/\s+/g, " ")}`;
+    const key = `${message.role}:${normalizeTranscriptContent(message.content)}`;
     const matches = savedByContent.get(key) ?? [];
     matches.push(message);
     savedByContent.set(key, matches);
   }
   const mergedMessages = liveMessages.map((message) => {
-    const key = `${message.role}:${message.content.trim().replace(/\s+/g, " ")}`;
+    const key = `${message.role}:${normalizeTranscriptContent(message.content)}`;
     const persisted = savedByContent.get(key)?.shift();
     return persisted ? { ...message, createdAt: persisted.createdAt } : message;
   });
   for (const remaining of savedByContent.values()) mergedMessages.push(...remaining);
 
-  return <Transcript messages={mergedMessages} />;
+  const mostRecentByContent = new Map<string, number>();
+  const dedupedMessages = mergedMessages.filter((message) => {
+    const key = `${message.role}:${normalizeTranscriptContent(message.content)}`;
+    const timestamp = new Date(message.createdAt).getTime();
+    const previousTimestamp = mostRecentByContent.get(key);
+    const windowMs = message.role === "interviewer" ? 90_000 : 10_000;
+    if (previousTimestamp !== undefined && Math.abs(timestamp - previousTimestamp) < windowMs)
+      return false;
+    mostRecentByContent.set(key, timestamp);
+    return true;
+  });
+
+  return <Transcript messages={dedupedMessages} />;
 }
 
 function VoiceStage({
@@ -513,6 +595,79 @@ function CodingProblemTab({
   );
 }
 
+function TestCasesPanel({
+  busy,
+  onRunTests,
+  results,
+  tests,
+}: {
+  busy: boolean;
+  onRunTests: () => void;
+  results: SampleTestResult[] | null;
+  tests: NonNullable<Workspace["sampleTests"]>;
+}) {
+  const passedCount = results?.filter((result) => result.passed).length ?? 0;
+  return (
+    <div className="flex max-h-56 flex-col overflow-hidden rounded-md border">
+      <div className="flex shrink-0 items-center justify-between border-b bg-muted/40 px-3 py-2">
+        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          Test cases
+        </p>
+        <div className="flex items-center gap-3">
+          {results && (
+            <span
+              className={`text-xs font-medium ${
+                passedCount === results.length ? "text-emerald-600" : "text-red-500"
+              }`}
+            >
+              {passedCount}/{results.length} passed
+            </span>
+          )}
+          <Button size="sm" variant="outline" onClick={onRunTests} disabled={busy}>
+            <FlaskConical className="size-4" />
+            Run tests
+          </Button>
+        </div>
+      </div>
+      <div className="min-h-0 divide-y overflow-y-auto">
+        {tests.map((test, index) => {
+          const result = results?.find((item) => item.name === test.name) ?? results?.[index];
+          return (
+            <div key={`${test.name}-${index}`} className="px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                {result ? (
+                  result.passed ? (
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <XCircle className="size-4 shrink-0 text-red-500" />
+                  )
+                ) : (
+                  <FlaskConical className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                <span className="font-medium">{test.name}</span>
+              </div>
+              <dl className="mt-1 grid gap-x-3 gap-y-0.5 pl-6 font-mono text-[11px] text-muted-foreground sm:grid-cols-[auto_1fr]">
+                <dt>Input</dt>
+                <dd className="break-all">{test.input}</dd>
+                <dt>Expected</dt>
+                <dd className="break-all">{test.expectedOutput}</dd>
+                {result && !result.passed && (
+                  <>
+                    <dt className="text-red-500">Got</dt>
+                    <dd className="break-all text-red-500">
+                      {result.error ?? (result.actualOutput || "(no output)")}
+                    </dd>
+                  </>
+                )}
+              </dl>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function WorkspacePanel({
   activeRoundType,
   busy,
@@ -520,6 +675,8 @@ function WorkspacePanel({
   onCanvasChange,
   onCodeChange,
   onRun,
+  onRunTests,
+  testResults,
   workspace,
 }: {
   activeRoundType: string;
@@ -528,6 +685,8 @@ function WorkspacePanel({
   onCanvasChange: (canvasScene: unknown[]) => void;
   onCodeChange: (editorCode: string) => void;
   onRun: () => void;
+  onRunTests: () => void;
+  testResults: SampleTestResult[] | null;
   workspace: Workspace;
 }) {
   const [selectedTab, setSelectedTab] = useState(
@@ -605,6 +764,14 @@ function WorkspacePanel({
                 </pre>
               )}
             </div>
+            {activeRoundType === "coding" && !!workspace.sampleTests?.length && (
+              <TestCasesPanel
+                busy={busy}
+                onRunTests={onRunTests}
+                results={testResults}
+                tests={workspace.sampleTests}
+              />
+            )}
           </div>
         </TabsContent>
         <TabsContent value="canvas" className="min-h-0 flex-1">
@@ -628,8 +795,10 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [testResults, setTestResults] = useState<SampleTestResult[] | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const workspaceRef = useRef<Workspace | null>(null);
   const codeSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingWorkspaceUpdate = useRef<Partial<Workspace>>({});
   const localWorkspaceOverlay = useRef<Partial<Workspace>>({});
@@ -641,11 +810,12 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
 
   const applyServerWorkspace = useCallback((serverWorkspace: Workspace | null) => {
     workspaceSnapshotVersion.current += 1;
-    setWorkspace(
+    const nextWorkspace =
       serverWorkspace
         ? { ...serverWorkspace, ...localWorkspaceOverlay.current }
-        : serverWorkspace,
-    );
+        : null;
+    workspaceRef.current = nextWorkspace;
+    setWorkspace(nextWorkspace);
   }, []);
 
   const refreshInterview = useCallback(
@@ -691,10 +861,11 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
 
   useEffect(() => {
     const startedAt = activeRound?.startedAt;
-    if (!startedAt) return;
-    const pollTimer = window.setInterval(refreshInterview, 15_000);
+    if (!activeRound) return;
+    const intervalMs = voiceRequested && !startedAt ? 2_000 : 15_000;
+    const pollTimer = window.setInterval(refreshInterview, intervalMs);
     return () => window.clearInterval(pollTimer);
-  }, [activeRound?.startedAt, refreshInterview]);
+  }, [activeRound?.id, activeRound?.startedAt, refreshInterview, voiceRequested]);
 
   const countdown = useMemo(
     () =>
@@ -747,7 +918,12 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
         ...localWorkspaceOverlay.current,
         ...update,
       };
-      setWorkspace((current) => (current ? { ...current, ...update } : current));
+      const currentWorkspace = workspaceRef.current;
+      if (currentWorkspace) {
+        const nextWorkspace = { ...currentWorkspace, ...update };
+        workspaceRef.current = nextWorkspace;
+        setWorkspace(nextWorkspace);
+      }
       pendingWorkspaceUpdate.current = {
         ...pendingWorkspaceUpdate.current,
         ...update,
@@ -761,7 +937,10 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
   );
 
   const handleCodeChange = useCallback(
-    (editorCode: string) => syncWorkspace({ editorCode }),
+    (editorCode: string) => {
+      console.info("[workspace] Monaco code changed.", { length: editorCode.length });
+      syncWorkspace({ editorCode });
+    },
     [syncWorkspace],
   );
   const handleCanvasChange = useCallback(
@@ -769,12 +948,16 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     [syncWorkspace],
   );
   const handleCanvasLiveChange = useCallback((canvasScene: unknown[]) => {
-    setWorkspace((current) => {
-      if (!current || sameCanvasScene(current.canvasScene, canvasScene)) {
-        return current;
-      }
-      return { ...current, canvasScene };
-    });
+    workspaceSnapshotVersion.current += 1;
+    localWorkspaceOverlay.current = {
+      ...localWorkspaceOverlay.current,
+      canvasScene,
+    };
+    const currentWorkspace = workspaceRef.current;
+    if (!currentWorkspace || sameCanvasScene(currentWorkspace.canvasScene, canvasScene)) return;
+    const nextWorkspace = { ...currentWorkspace, canvasScene };
+    workspaceRef.current = nextWorkspace;
+    setWorkspace(nextWorkspace);
   }, []);
 
   useEffect(
@@ -819,6 +1002,29 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       setBusy(false);
     }
   };
+
+  const runTests = async () => {
+    if (!workspace || busy) return;
+    setBusy(true);
+    try {
+      await flushCodeWorkspace();
+      const { results } = await api.runTests(
+        interviewId,
+        workspace.editorCode,
+        workspace.editorLanguage,
+      );
+      setTestResults(results);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to run test cases");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const problemTitle = workspace?.problemTitle;
+  useEffect(() => {
+    setTestResults(null);
+  }, [problemTitle]);
 
   const finish = async () => {
     if (busy) return;
@@ -869,7 +1075,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
               </Badge>
               <span className="hidden items-center gap-1 text-muted-foreground sm:flex">
                 <Timer className="size-3.5" />
-                {countdown}
+                {voiceRequested && !activeRound?.startedAt ? "Starting..." : countdown}
               </span>
               <span className="hidden text-muted-foreground lg:inline">
                 Next: {nextRound ? roundLabel(nextRound.type) : "Report"}
@@ -902,6 +1108,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
               <VoiceWorkspacePublisher
                 activeRoundType={activeRound?.type}
                 workspace={workspace}
+                workspaceRef={workspaceRef}
               />
               {transcriptOpen && (
                 <aside className="absolute inset-y-3 left-3 z-10 flex w-[min(22rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-lg">
@@ -937,6 +1144,8 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                     onCanvasLiveChange={handleCanvasLiveChange}
                     onCodeChange={handleCodeChange}
                     onRun={() => void run()}
+                    onRunTests={() => void runTests()}
+                    testResults={testResults}
                     workspace={workspace}
                   />
                 )}
@@ -970,6 +1179,8 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                 onCanvasLiveChange={handleCanvasLiveChange}
                 onCodeChange={handleCodeChange}
                 onRun={() => void run()}
+                onRunTests={() => void runTests()}
+                testResults={testResults}
                 workspace={workspace}
               />
             </div>

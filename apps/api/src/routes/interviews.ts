@@ -4,12 +4,13 @@ import {
   interviewRepository,
   type CreateInterviewData,
 } from "../repositories/interviewRepository";
-import { runCode } from "../services/codeRunner";
+import { parseSampleTests, runCode, runSampleTests } from "../services/codeRunner";
 import { orchestrator, type VoiceRoundReport } from "../services/orchestrator";
 import { RoundType } from "../../generated/prisma/client";
 import {
   getVoiceContext,
   issueLiveKitToken,
+  markVoiceRoundStarted,
   persistVoiceMessage,
   pushVoiceProblem,
   requireWorkerSecret,
@@ -64,6 +65,15 @@ interviewsRouter.get("/:id/voice-context", async (request, response) => {
   requireWorkerSecret(request.header("x-onsite-agent-secret"));
   response.json(await getVoiceContext(request.params.id));
 });
+interviewsRouter.post("/:id/voice-round-started", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  const roundId = request.body?.roundId;
+  if (typeof roundId !== "string" || !roundId)
+    throw new ApiError(400, "Voice round id is required.");
+  response.json(
+    await markVoiceRoundStarted({ interviewId: request.params.id, roundId }),
+  );
+});
 interviewsRouter.post("/:id/voice-messages", async (request, response) => {
   requireWorkerSecret(request.header("x-onsite-agent-secret"));
   const role = request.body?.role;
@@ -105,6 +115,7 @@ interviewsRouter.post("/:id/voice-problem", async (request, response) => {
       statement: body.statement,
       language: body.language,
       starterCode: body.starterCode,
+      sampleTests: Array.isArray(body.sampleTests) ? body.sampleTests : undefined,
     }),
   );
 });
@@ -161,6 +172,20 @@ interviewsRouter.post("/:id/run", async (request, response) => {
   );
   await interviewRepository.updateWorkspace(interview.id, { lastRun: result });
   response.json(result);
+});
+interviewsRouter.post("/:id/run-tests", async (request, response) => {
+  const interview = await requireInterview(request.params.id);
+  const tests = parseSampleTests(interview.workspace?.sampleTests);
+  if (!tests.length)
+    throw new ApiError(409, "No sample test cases are available for this problem.");
+  const code = String(request.body?.code ?? interview.workspace?.editorCode ?? "");
+  if (!code.trim()) throw new ApiError(400, "Write some code before running the test cases.");
+  const results = await runSampleTests(
+    code,
+    String(request.body?.language ?? interview.workspace?.editorLanguage ?? "typescript"),
+    tests,
+  );
+  response.json({ results });
 });
 interviewsRouter.get("/:id/report", async (request, response) => {
   const interview = await requireInterview(request.params.id);

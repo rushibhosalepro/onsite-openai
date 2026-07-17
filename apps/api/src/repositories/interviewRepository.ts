@@ -9,7 +9,7 @@ import {
   type Workspace,
 } from "../../generated/prisma/client";
 import { prisma } from "../lib/prisma";
-import { normalizeInterviewContent } from "../lib/content";
+import { normalizeCodeContent, normalizeInterviewContent } from "../lib/content";
 
 const defaultRounds = [{ type: RoundType.hr, minutes: 8 }, { type: RoundType.coding, minutes: 12 }, { type: RoundType.system_design, minutes: 10 }];
 const detail = {
@@ -36,9 +36,9 @@ export type HrRoundContext = RoundContext;
 
 export const interviewRepository = {
   create(data: CreateInterviewData) {
-    const { rounds: requestedRounds, mode: _, ...interview } = data;
+    const { rounds: requestedRounds, mode, ...interview } = data;
     const plan = requestedRounds ?? defaultRounds;
-    return prisma.interview.create({ data: { ...interview, rounds: { create: plan.map((round, index) => ({ type: round.type, position: index + 1, plannedMinutes: round.minutes, status: index === 0 ? RoundStatus.active : RoundStatus.pending, startedAt: index === 0 ? new Date() : null })) }, workspace: { create: { editorLanguage: "typescript", editorCode: "", canvasScene: [] } } }, include: detail });
+    return prisma.interview.create({ data: { ...interview, rounds: { create: plan.map((round, index) => ({ type: round.type, position: index + 1, plannedMinutes: round.minutes, status: index === 0 ? RoundStatus.active : RoundStatus.pending, startedAt: index === 0 && mode !== "voice" ? new Date() : null })) }, workspace: { create: { editorLanguage: "typescript", editorCode: "", canvasScene: [] } } }, include: detail });
   },
   get(id: string) { return prisma.interview.findUnique({ where: { id }, include: detail }); },
   getForReport(id: string) { return prisma.interview.findUnique({ where: { id }, include: { rounds: { orderBy: { position: "asc" }, include: { messages: { orderBy: { createdAt: "asc" } } } } } }); },
@@ -114,11 +114,45 @@ export const interviewRepository = {
       },
     });
   },
+  async createVoiceMessageOnce(data: {
+    interviewId: string;
+    roundId: string;
+    role: MessageRole;
+    content: string;
+    createdAt?: Date;
+    dedupeWindowMs: number;
+  }) {
+    const normalizedContent = normalizeInterviewContent(data.content);
+    const createdAt = data.createdAt ?? new Date();
+    const windowStart = new Date(createdAt.getTime() - data.dedupeWindowMs);
+    const windowEnd = new Date(createdAt.getTime() + data.dedupeWindowMs);
+    const existing = await prisma.message.findFirst({
+      where: {
+        interviewId: data.interviewId,
+        roundId: data.roundId,
+        role: data.role,
+        content: normalizedContent,
+        createdAt: { gte: windowStart, lte: windowEnd },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (existing) return existing;
+    return prisma.message.create({
+      data: {
+        interviewId: data.interviewId,
+        roundId: data.roundId,
+        role: data.role,
+        content: normalizedContent,
+        createdAt,
+      },
+    });
+  },
   async completeRoundAndActivateNext(input: {
     interviewId: string;
     roundId: string;
     report: unknown;
     briefing: string;
+    deferNextRoundStart?: boolean;
   }) {
     return prisma.$transaction(async (tx) => {
       const current = await tx.round.findUnique({ where: { id: input.roundId } });
@@ -135,9 +169,27 @@ export const interviewRepository = {
       }
       const nextRound = await tx.round.update({
         where: { id: next.id },
-        data: { status: RoundStatus.active, startedAt: new Date(), briefing: input.briefing },
+        data: { status: RoundStatus.active, startedAt: input.deferNextRoundStart ? null : new Date(), briefing: input.briefing },
       });
       return { nextRound };
+    });
+  },
+  async markVoiceRoundStarted(input: { interviewId: string; roundId: string }) {
+    await prisma.round.updateMany({
+      where: {
+        id: input.roundId,
+        interviewId: input.interviewId,
+        status: RoundStatus.active,
+        startedAt: null,
+      },
+      data: { startedAt: new Date() },
+    });
+    return prisma.round.findFirst({
+      where: {
+        id: input.roundId,
+        interviewId: input.interviewId,
+        status: RoundStatus.active,
+      },
     });
   },
   updateWorkspace(interviewId: string, update: {
@@ -146,11 +198,12 @@ export const interviewRepository = {
     problemTitle?: string | null;
     problemStatement?: string | null;
     canvasScene?: unknown[];
+    sampleTests?: unknown[];
     lastRun?: unknown;
   }, options?: { candidateActivity?: boolean }) {
     const data: Prisma.WorkspaceUpdateInput = {};
     if (typeof update.editorLanguage === "string") data.editorLanguage = update.editorLanguage;
-    if (typeof update.editorCode === "string") data.editorCode = normalizeInterviewContent(update.editorCode);
+    if (typeof update.editorCode === "string") data.editorCode = normalizeCodeContent(update.editorCode);
     if (update.problemTitle !== undefined)
       data.problemTitle =
         typeof update.problemTitle === "string"
@@ -162,6 +215,7 @@ export const interviewRepository = {
           ? normalizeInterviewContent(update.problemStatement)
           : null;
     if (Array.isArray(update.canvasScene)) data.canvasScene = update.canvasScene as Prisma.InputJsonValue;
+    if (Array.isArray(update.sampleTests)) data.sampleTests = update.sampleTests as Prisma.InputJsonValue;
     if (update.lastRun !== undefined) data.lastRun = update.lastRun as Prisma.InputJsonValue;
     if (options?.candidateActivity) data.lastCandidateActivityAt = new Date();
     return prisma.workspace.update({ where: { interviewId }, data });

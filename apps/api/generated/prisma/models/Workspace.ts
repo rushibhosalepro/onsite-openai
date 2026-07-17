@@ -49,6 +49,7 @@ export type WorkspaceCountAggregateOutputType = {
   problemTitle: number
   problemStatement: number
   canvasScene: number
+  sampleTests: number
   lastRun: number
   lastCandidateActivityAt: number
   _all: number
@@ -80,6 +81,7 @@ export type WorkspaceCountAggregateInputType = {
   problemTitle?: true
   problemStatement?: true
   canvasScene?: true
+  sampleTests?: true
   lastRun?: true
   lastCandidateActivityAt?: true
   _all?: true
@@ -164,6 +166,7 @@ export type WorkspaceGroupByOutputType = {
   problemTitle: string | null
   problemStatement: string | null
   canvasScene: runtime.JsonValue
+  sampleTests: runtime.JsonValue | null
   lastRun: runtime.JsonValue | null
   lastCandidateActivityAt: Date
   _count: WorkspaceCountAggregateOutputType | null
@@ -196,6 +199,7 @@ export type WorkspaceWhereInput = {
   problemTitle?: Prisma.StringNullableFilter<"Workspace"> | string | null
   problemStatement?: Prisma.StringNullableFilter<"Workspace"> | string | null
   canvasScene?: Prisma.JsonFilter<"Workspace">
+  sampleTests?: Prisma.JsonNullableFilter<"Workspace">
   lastRun?: Prisma.JsonNullableFilter<"Workspace">
   lastCandidateActivityAt?: Prisma.DateTimeFilter<"Workspace"> | Date | string
   interview?: Prisma.XOR<Prisma.InterviewScalarRelationFilter, Prisma.InterviewWhereInput>
@@ -208,6 +212,7 @@ export type WorkspaceOrderByWithRelationInput = {
   problemTitle?: Prisma.SortOrderInput | Prisma.SortOrder
   problemStatement?: Prisma.SortOrderInput | Prisma.SortOrder
   canvasScene?: Prisma.SortOrder
+  sampleTests?: Prisma.SortOrderInput | Prisma.SortOrder
   lastRun?: Prisma.SortOrderInput | Prisma.SortOrder
   lastCandidateActivityAt?: Prisma.SortOrder
   interview?: Prisma.InterviewOrderByWithRelationInput
@@ -223,6 +228,7 @@ export type WorkspaceWhereUniqueInput = Prisma.AtLeast<{
   problemTitle?: Prisma.StringNullableFilter<"Workspace"> | string | null
   problemStatement?: Prisma.StringNullableFilter<"Workspace"> | string | null
   canvasScene?: Prisma.JsonFilter<"Workspace">
+  sampleTests?: Prisma.JsonNullableFilter<"Workspace">
   lastRun?: Prisma.JsonNullableFilter<"Workspace">
   lastCandidateActivityAt?: Prisma.DateTimeFilter<"Workspace"> | Date | string
   interview?: Prisma.XOR<Prisma.InterviewScalarRelationFilter, Prisma.InterviewWhereInput>
@@ -235,6 +241,7 @@ export type WorkspaceOrderByWithAggregationInput = {
   problemTitle?: Prisma.SortOrderInput | Prisma.SortOrder
   problemStatement?: Prisma.SortOrderInput | Prisma.SortOrder
   canvasScene?: Prisma.SortOrder
+  sampleTests?: Prisma.SortOrderInput | Prisma.SortOrder
   lastRun?: Prisma.SortOrderInput | Prisma.SortOrder
   lastCandidateActivityAt?: Prisma.SortOrder
   _count?: Prisma.WorkspaceCountOrderByAggregateInput
@@ -252,6 +259,7 @@ export type WorkspaceScalarWhereWithAggregatesInput = {
   problemTitle?: Prisma.StringNullableWithAggregatesFilter<"Workspace"> | string | null
   problemStatement?: Prisma.StringNullableWithAggregatesFilter<"Workspace"> | string | null
   canvasScene?: Prisma.JsonWithAggregatesFilter<"Workspace">
+  sampleTests?: Prisma.JsonNullableWithAggregatesFilter<"Workspace">
   lastRun?: Prisma.JsonNullableWithAggregatesFilter<"Workspace">
   lastCandidateActivityAt?: Prisma.DateTimeWithAggregatesFilter<"Workspace"> | Date | string
 }
@@ -262,6 +270,7 @@ export type WorkspaceCreateInput = {
   problemTitle?: string | null
   problemStatement?: string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Date | string
   interview: Prisma.InterviewCreateNestedOneWithoutWorkspaceInput
@@ -274,6 +283,7 @@ export type WorkspaceUncheckedCreateInput = {
   problemTitle?: string | null
   problemStatement?: string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Date | string
 }
@@ -284,6 +294,7 @@ export type WorkspaceUpdateInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   interview?: Prisma.InterviewUpdateOneRequiredWithoutWorkspaceNestedInput
@@ -296,6 +307,7 @@ export type WorkspaceUncheckedUpdateInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
@@ -307,6 +319,7 @@ export type WorkspaceCreateManyInput = {
   problemTitle?: string | null
   problemStatement?: string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Date | string
 }
@@ -317,6 +330,7 @@ export type WorkspaceUpdateManyMutationInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
@@ -328,6 +342,7 @@ export type WorkspaceUncheckedUpdateManyInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
@@ -344,6 +359,7 @@ export type WorkspaceCountOrderByAggregateInput = {
   problemTitle?: Prisma.SortOrder
   problemStatement?: Prisma.SortOrder
   canvasScene?: Prisma.SortOrder
+  sampleTests?: Prisma.SortOrder
   lastRun?: Prisma.SortOrder
   lastCandidateActivityAt?: Prisma.SortOrder
 }
@@ -404,6 +420,7 @@ export type WorkspaceCreateWithoutInterviewInput = {
   problemTitle?: string | null
   problemStatement?: string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Date | string
 }
@@ -414,6 +431,7 @@ export type WorkspaceUncheckedCreateWithoutInterviewInput = {
   problemTitle?: string | null
   problemStatement?: string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Date | string
 }
@@ -440,6 +458,7 @@ export type WorkspaceUpdateWithoutInterviewInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
@@ -450,6 +469,7 @@ export type WorkspaceUncheckedUpdateWithoutInterviewInput = {
   problemTitle?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   problemStatement?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   canvasScene?: Prisma.JsonNullValueInput | runtime.InputJsonValue
+  sampleTests?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastRun?: Prisma.NullableJsonNullValueInput | runtime.InputJsonValue
   lastCandidateActivityAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
@@ -463,6 +483,7 @@ export type WorkspaceSelect<ExtArgs extends runtime.Types.Extensions.InternalArg
   problemTitle?: boolean
   problemStatement?: boolean
   canvasScene?: boolean
+  sampleTests?: boolean
   lastRun?: boolean
   lastCandidateActivityAt?: boolean
   interview?: boolean | Prisma.InterviewDefaultArgs<ExtArgs>
@@ -475,6 +496,7 @@ export type WorkspaceSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Ext
   problemTitle?: boolean
   problemStatement?: boolean
   canvasScene?: boolean
+  sampleTests?: boolean
   lastRun?: boolean
   lastCandidateActivityAt?: boolean
   interview?: boolean | Prisma.InterviewDefaultArgs<ExtArgs>
@@ -487,6 +509,7 @@ export type WorkspaceSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Ext
   problemTitle?: boolean
   problemStatement?: boolean
   canvasScene?: boolean
+  sampleTests?: boolean
   lastRun?: boolean
   lastCandidateActivityAt?: boolean
   interview?: boolean | Prisma.InterviewDefaultArgs<ExtArgs>
@@ -499,11 +522,12 @@ export type WorkspaceSelectScalar = {
   problemTitle?: boolean
   problemStatement?: boolean
   canvasScene?: boolean
+  sampleTests?: boolean
   lastRun?: boolean
   lastCandidateActivityAt?: boolean
 }
 
-export type WorkspaceOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"interviewId" | "editorLanguage" | "editorCode" | "problemTitle" | "problemStatement" | "canvasScene" | "lastRun" | "lastCandidateActivityAt", ExtArgs["result"]["workspace"]>
+export type WorkspaceOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"interviewId" | "editorLanguage" | "editorCode" | "problemTitle" | "problemStatement" | "canvasScene" | "sampleTests" | "lastRun" | "lastCandidateActivityAt", ExtArgs["result"]["workspace"]>
 export type WorkspaceInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   interview?: boolean | Prisma.InterviewDefaultArgs<ExtArgs>
 }
@@ -526,6 +550,7 @@ export type $WorkspacePayload<ExtArgs extends runtime.Types.Extensions.InternalA
     problemTitle: string | null
     problemStatement: string | null
     canvasScene: runtime.JsonValue
+    sampleTests: runtime.JsonValue | null
     lastRun: runtime.JsonValue | null
     lastCandidateActivityAt: Date
   }, ExtArgs["result"]["workspace"]>
@@ -958,6 +983,7 @@ export interface WorkspaceFieldRefs {
   readonly problemTitle: Prisma.FieldRef<"Workspace", 'String'>
   readonly problemStatement: Prisma.FieldRef<"Workspace", 'String'>
   readonly canvasScene: Prisma.FieldRef<"Workspace", 'Json'>
+  readonly sampleTests: Prisma.FieldRef<"Workspace", 'Json'>
   readonly lastRun: Prisma.FieldRef<"Workspace", 'Json'>
   readonly lastCandidateActivityAt: Prisma.FieldRef<"Workspace", 'DateTime'>
 }

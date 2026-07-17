@@ -793,6 +793,7 @@ export const WorkspaceScalarFieldEnum = {
   problemTitle: 'problemTitle',
   problemStatement: 'problemStatement',
   canvasScene: 'canvasScene',
+  sampleTests: 'sampleTests',
   lastRun: 'lastRun',
   lastCandidateActivityAt: 'lastCandidateActivityAt'
 } as const

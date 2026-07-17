@@ -79,6 +79,7 @@ async function startCodingRound(interviewId: string, codingContext: RoundContext
     problemStatement: start.problem.statement,
     editorLanguage: start.problem.language,
     editorCode: start.problem.starterCode,
+    sampleTests: start.problem.sampleTests,
   });
   await interviewRepository.createMessage({ interviewId, roundId: codingContext.round.id, role: "interviewer", content: start.message });
 }
@@ -234,6 +235,7 @@ export const orchestrator = {
       roundId: context.round.id,
       report,
       briefing: voiceHandoffBriefing(context.round.type, report),
+      deferNextRoundStart: true,
     });
     if (!transition) throw new ApiError(409, "The active round changed before the voice transition completed.");
     if (!transition.nextRound) {
@@ -280,6 +282,7 @@ export const orchestrator = {
           problemStatement: result.problem.statement,
           editorLanguage: result.problem.language,
           editorCode: result.problem.starterCode,
+          sampleTests: result.problem.sampleTests,
         });
       }
       if (result.message) {

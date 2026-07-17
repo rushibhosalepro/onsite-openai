@@ -27,6 +27,18 @@ const scoringDimensions: Record<RoundType, string[]> = {
   system_design: ["requirements_gathering", "architecture", "scalability_and_data", "tradeoff_reasoning", "communication"],
 };
 
+type VoiceWorkspaceSnapshot =
+  | {
+      kind: "code";
+      language: string;
+      code: string;
+      problemTitle: string | null;
+      problemStatement: string | null;
+      lastRun: RunResult | null;
+    }
+  | { kind: "canvas"; serialized: string }
+  | null;
+
 export type VoiceRoundContext = {
   roundId: string;
   roundType: RoundType;
@@ -35,6 +47,8 @@ export type VoiceRoundContext = {
   problemLoaded: boolean;
   scoringDimensions: string[];
   instructions: string;
+  initialWorkspace: VoiceWorkspaceSnapshot;
+  canvasSnapshot: string;
 };
 
 async function getActiveVoiceContext(interviewId: string) {
@@ -125,6 +139,24 @@ export async function issueLiveKitToken(interviewId: string) {
 
 export async function getVoiceContext(interviewId: string): Promise<VoiceRoundContext> {
   const context = await getActiveVoiceContext(interviewId);
+  const initialWorkspace: VoiceWorkspaceSnapshot =
+    context.round.type === RoundType.coding && context.workspace
+      ? {
+          kind: "code",
+          language: context.workspace.editorLanguage,
+          code: context.workspace.editorCode,
+          problemTitle: context.workspace.problemTitle,
+          problemStatement: context.workspace.problemStatement,
+          lastRun: context.workspace.lastRun as RunResult | null,
+        }
+      : context.round.type === RoundType.system_design && context.workspace
+        ? {
+            kind: "canvas",
+            serialized:
+              serializeCanvas((context.workspace.canvasScene ?? []) as unknown[]) ||
+              "Canvas is empty.",
+          }
+        : null;
   return {
     roundId: context.round.id,
     roundType: context.round.type,
@@ -133,7 +165,21 @@ export async function getVoiceContext(interviewId: string): Promise<VoiceRoundCo
     problemLoaded: Boolean(context.workspace?.problemStatement),
     scoringDimensions: scoringDimensions[context.round.type],
     instructions: buildRoundVoiceInstructions(context),
+    initialWorkspace,
+    canvasSnapshot:
+      serializeCanvas((context.workspace?.canvasScene ?? []) as unknown[]) ||
+      "Canvas is empty.",
   };
+}
+
+export async function markVoiceRoundStarted(input: {
+  interviewId: string;
+  roundId: string;
+}) {
+  const round = await interviewRepository.markVoiceRoundStarted(input);
+  if (!round)
+    throw new ApiError(409, "The requested voice round is no longer active.");
+  return { roundId: round.id, startedAt: round.startedAt?.toISOString() ?? null };
 }
 
 export async function persistVoiceMessage(input: {
@@ -152,12 +198,15 @@ export async function persistVoiceMessage(input: {
   if (!round) throw new ApiError(409, "No matching voice interview round is available.");
   const content = input.content.trim();
   if (!content) throw new ApiError(400, "Voice transcript content is required.");
-  return interviewRepository.createMessage({
+  const role =
+    input.role === "candidate" ? MessageRole.candidate : MessageRole.interviewer;
+  return interviewRepository.createVoiceMessageOnce({
     interviewId: input.interviewId,
     roundId: round.id,
-    role: input.role === "candidate" ? MessageRole.candidate : MessageRole.interviewer,
+    role,
     content,
     createdAt: input.occurredAt,
+    dedupeWindowMs: role === MessageRole.interviewer ? 90_000 : 10_000,
   });
 }
 
@@ -168,6 +217,7 @@ export async function pushVoiceProblem(input: {
   statement: string;
   language: string;
   starterCode: string;
+  sampleTests?: unknown[];
 }) {
   const context = await getActiveVoiceContext(input.interviewId);
   if (context.round.id !== input.roundId || context.round.type !== RoundType.coding)
@@ -182,6 +232,7 @@ export async function pushVoiceProblem(input: {
     problemStatement: input.statement,
     editorLanguage: input.language,
     editorCode: input.starterCode,
+    ...(Array.isArray(input.sampleTests) ? { sampleTests: input.sampleTests } : {}),
   });
 }
 

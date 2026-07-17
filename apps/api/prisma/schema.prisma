@@ -82,6 +82,7 @@ model Workspace {
   problemTitle      String?
   problemStatement  String?
   canvasScene       Json   @default("[]")
+  sampleTests       Json?
   lastRun           Json?
   lastCandidateActivityAt DateTime @default(now())
   interview         Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
