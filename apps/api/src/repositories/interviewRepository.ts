@@ -11,7 +11,7 @@ import {
 import { prisma } from "../lib/prisma";
 import { normalizeCodeContent, normalizeInterviewContent } from "../lib/content";
 
-const defaultRounds = [{ type: RoundType.hr, minutes: 8 }, { type: RoundType.coding, minutes: 12 }, { type: RoundType.system_design, minutes: 10 }];
+const defaultRounds = [{ type: RoundType.hr, minutes: 2 }, { type: RoundType.coding, minutes: 3 }, { type: RoundType.system_design, minutes: 3 }];
 const detail = {
   rounds: { orderBy: { position: "asc" as const } },
   messages: { orderBy: { createdAt: "asc" as const } },

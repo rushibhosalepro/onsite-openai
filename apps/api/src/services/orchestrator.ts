@@ -26,6 +26,7 @@ function roundPacing(context: RoundContext) {
     elapsed,
     plannedMinutes: context.round.plannedMinutes,
     mayEnd: elapsed >= context.round.plannedMinutes / 2,
+    shouldWrap: elapsed >= context.round.plannedMinutes,
     mustEnd: elapsed >= hardCapMinutes(context),
   };
 }

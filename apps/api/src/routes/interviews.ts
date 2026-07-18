@@ -43,7 +43,7 @@ interviewsRouter.post("/", async (request, response) => {
     const order = [RoundType.hr, RoundType.coding, RoundType.system_design];
     const seen = new Set<string>();
     for (const round of body.rounds) {
-      if (!round || !order.includes(round.type as RoundType) || !Number.isInteger(round.minutes) || round.minutes < 5 || round.minutes > 90 || seen.has(round.type)) throw new ApiError(400, "Rounds must be unique hr, coding, or system_design entries with 5 to 90 whole minutes.");
+      if (!round || !order.includes(round.type as RoundType) || !Number.isInteger(round.minutes) || round.minutes < 2 || round.minutes > 90 || seen.has(round.type)) throw new ApiError(400, "Rounds must be unique hr, coding, or system_design entries with 2 to 90 whole minutes.");
       seen.add(round.type);
     }
     body.rounds = [...body.rounds].sort((a, b) => order.indexOf(a.type as RoundType) - order.indexOf(b.type as RoundType));

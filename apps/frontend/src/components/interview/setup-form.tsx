@@ -32,9 +32,9 @@ const emptySetup: SetupData = {
   resume: User_Resume,
   jobDescription: Job_description,
   rounds: [
-    { type: "hr", minutes: 8 },
-    { type: "coding", minutes: 12 },
-    { type: "system_design", minutes: 10 },
+    { type: "hr", minutes: 2 },
+    { type: "coding", minutes: 3 },
+    { type: "system_design", minutes: 3 },
   ],
 };
 
@@ -44,7 +44,7 @@ const roundLabels = {
   system_design: "System Design",
 };
 
-const defaultMinutes = { hr: 8, coding: 12, system_design: 10 };
+const defaultMinutes = { hr: 2, coding: 3, system_design: 3 };
 const roundOrder = ["hr", "coding", "system_design"] as const;
 
 export function SetupForm() {
@@ -193,7 +193,7 @@ export function SetupForm() {
                       aria-label={`${roundLabels[type]} minutes`}
                       className="w-20"
                       disabled={!round}
-                      min={5}
+                      min={2}
                       max={90}
                       type="number"
                       value={round?.minutes ?? defaultMinutes[type]}
