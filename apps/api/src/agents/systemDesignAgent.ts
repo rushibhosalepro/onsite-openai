@@ -31,13 +31,54 @@ function bindingElementId(binding: unknown) {
   return typeof elementId === "string" ? elementId : undefined;
 }
 
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+function boxOf(element: CanvasElement): Box | undefined {
+  const x = num(element.x);
+  const y = num(element.y);
+  if (x === undefined || y === undefined) return undefined;
+  return { x, y, w: num(element.width) ?? 0, h: num(element.height) ?? 0 };
+}
+
+function centerOf(box: Box) {
+  return { cx: box.x + box.w / 2, cy: box.y + box.h / 2 };
+}
+
+function contains(outer: Box, inner: Box) {
+  return (
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.w >= inner.x + inner.w &&
+    outer.y + outer.h >= inner.y + inner.h &&
+    outer.w * outer.h > inner.w * inner.h
+  );
+}
+
+// Resolve an arrow endpoint to a shape: prefer Excalidraw's own binding, then
+// fall back to the shape whose center is nearest the endpoint coordinate.
+function arrowPoint(element: CanvasElement, box: Box, end: "start" | "end") {
+  const points = Array.isArray(element.points) ? (element.points as unknown[]) : [];
+  const pair = end === "start" ? points[0] : points[points.length - 1];
+  if (Array.isArray(pair)) {
+    const dx = num(pair[0]);
+    const dy = num(pair[1]);
+    if (dx !== undefined && dy !== undefined) return { x: box.x + dx, y: box.y + dy };
+  }
+  const c = centerOf(box);
+  return { x: c.cx, y: c.cy };
+}
+
 export function serializeCanvas(scene: unknown[]) {
   const elements = scene.filter(
     (item): item is CanvasElement =>
       typeof item === "object" && item !== null && !(item as { isDeleted?: boolean }).isDeleted,
   );
-  const labels = new Map<string, string>();
 
+  const labels = new Map<string, string>();
   for (const element of elements) {
     const label = textFor(element);
     const id = typeof element.id === "string" ? element.id : undefined;
@@ -46,18 +87,129 @@ export function serializeCanvas(scene: unknown[]) {
     if (label && containerId) labels.set(containerId, label);
   }
 
-  const labelFor = (id: string | undefined) => (id ? labels.get(id) : undefined) || "(unlabeled)";
-  const shapes = elements
-    .filter((element) => element.type !== "arrow" && element.type !== "text")
-    .map((element) => `${typeof element.type === "string" ? element.type : "shape"}: ${labelFor(typeof element.id === "string" ? element.id : undefined)}`);
-  const arrows = elements
-    .filter((element) => element.type === "arrow")
-    .map((element) => `${labelFor(bindingElementId(element.startBinding))} -> ${labelFor(bindingElementId(element.endBinding))}`);
+  const shapeElements = elements.filter(
+    (element) => element.type !== "arrow" && element.type !== "line" && element.type !== "text",
+  );
+  const boxes = new Map<string, Box>();
+  for (const element of shapeElements) {
+    const id = typeof element.id === "string" ? element.id : undefined;
+    const box = boxOf(element);
+    if (id && box) boxes.set(id, box);
+  }
+
+  // Overall bounds so positions are described relative to the whole diagram.
+  const allBoxes = [...boxes.values()];
+  const minX = Math.min(...allBoxes.map((b) => b.x));
+  const minY = Math.min(...allBoxes.map((b) => b.y));
+  const maxX = Math.max(...allBoxes.map((b) => b.x + b.w));
+  const maxY = Math.max(...allBoxes.map((b) => b.y + b.h));
+  const spanX = maxX - minX || 1;
+  const spanY = maxY - minY || 1;
+  const cols = ["left", "center", "right"];
+  const rows = ["top", "middle", "bottom"];
+  const positionOf = (box: Box) => {
+    if (allBoxes.length <= 1) return "center";
+    const { cx, cy } = centerOf(box);
+    const col = cols[Math.min(2, Math.floor(((cx - minX) / spanX) * 3))];
+    const row = rows[Math.min(2, Math.floor(((cy - minY) / spanY) * 3))];
+    return row === "middle" && col === "center" ? "center" : `${row}-${col}`;
+  };
+  const areas = allBoxes.map((b) => b.w * b.h).sort((a, b) => a - b);
+  const small = areas[Math.floor(areas.length / 3)] ?? 0;
+  const large = areas[Math.floor((areas.length * 2) / 3)] ?? Infinity;
+  const sizeOf = (box: Box) => {
+    if (allBoxes.length <= 1) return undefined;
+    const area = box.w * box.h;
+    if (area <= small) return "small";
+    if (area >= large) return "large";
+    return "medium";
+  };
+
+  // Stable index per shape so unlabeled boxes are still referenceable.
+  const index = new Map<string, number>();
+  shapeElements.forEach((element, i) => {
+    const id = typeof element.id === "string" ? element.id : undefined;
+    if (id) index.set(id, i + 1);
+  });
+  const refFor = (id: string | undefined) => {
+    if (!id) return "an unknown shape";
+    const label = labels.get(id);
+    const n = index.get(id);
+    const tag = n ? `C${n}` : "C?";
+    return label ? `${tag} "${label}"` : `${tag} (no label)`;
+  };
+
+  let unlabeled = 0;
+  const componentLines = shapeElements.map((element) => {
+    const id = typeof element.id === "string" ? element.id : undefined;
+    const box = id ? boxes.get(id) : undefined;
+    const type = typeof element.type === "string" ? element.type : "shape";
+    const label = id ? labels.get(id) : undefined;
+    if (!label) unlabeled += 1;
+    const parts = [type];
+    if (box) {
+      const size = sizeOf(box);
+      parts.push(`${positionOf(box)}${size ? `, ${size}` : ""}`);
+      // Tightest containing shape, if any, to express boundaries and groupings.
+      let parentId: string | undefined;
+      let parentArea = Infinity;
+      for (const [otherId, otherBox] of boxes) {
+        if (otherId === id) continue;
+        if (contains(otherBox, box) && otherBox.w * otherBox.h < parentArea) {
+          parentArea = otherBox.w * otherBox.h;
+          parentId = otherId;
+        }
+      }
+      if (parentId) parts.push(`inside ${refFor(parentId)}`);
+    }
+    return `- ${refFor(id)} [${type === "shape" ? "shape" : type}] ${parts.slice(1).join("; ")}`.trimEnd();
+  });
+
+  const nearestShape = (point: { x: number; y: number }) => {
+    let bestId: string | undefined;
+    let bestDist = Infinity;
+    for (const [id, box] of boxes) {
+      const { cx, cy } = centerOf(box);
+      const dist = (cx - point.x) ** 2 + (cy - point.y) ** 2;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = id;
+      }
+    }
+    return bestId;
+  };
+  const arrowLines = elements
+    .filter((element) => element.type === "arrow" || element.type === "line")
+    .map((element) => {
+      const box = boxOf(element);
+      let startId = bindingElementId(element.startBinding);
+      let endId = bindingElementId(element.endBinding);
+      if (box) {
+        if (!startId) startId = nearestShape(arrowPoint(element, box, "start"));
+        if (!endId) endId = nearestShape(arrowPoint(element, box, "end"));
+      }
+      const label = textFor(element);
+      const via = label ? ` (labeled "${label}")` : "";
+      return `- ${refFor(startId)} -> ${refFor(endId)}${via}`;
+    });
+
   const standaloneText = elements
     .filter((element) => element.type === "text" && typeof element.containerId !== "string")
-    .map((element) => `text: ${textFor(element) ?? "(unlabeled)"}`);
+    .map((element) => `- note: "${textFor(element) ?? ""}"`)
+    .filter((line) => line !== '- note: ""');
 
-  return [...shapes, ...arrows, ...standaloneText].join("\n");
+  if (!componentLines.length && !arrowLines.length && !standaloneText.length) return "";
+
+  const sections: string[] = [];
+  if (componentLines.length) sections.push(`Components (${componentLines.length}):\n${componentLines.join("\n")}`);
+  if (arrowLines.length) sections.push(`Connections (${arrowLines.length}):\n${arrowLines.join("\n")}`);
+  if (standaloneText.length) sections.push(`Notes:\n${standaloneText.join("\n")}`);
+  if (unlabeled > 0) {
+    sections.push(
+      `${unlabeled} component${unlabeled === 1 ? " is" : "s are"} unlabeled. Ask the candidate what ${unlabeled === 1 ? "it represents" : "they represent"} instead of guessing.`,
+    );
+  }
+  return sections.join("\n\n");
 }
 
 const scoreProperties = Object.fromEntries(
@@ -125,14 +277,11 @@ function validScores(value: unknown): value is SystemDesignScore {
 }
 
 function referencesCanvasLabel(content: string, canvas: string) {
+  // The serialized canvas wraps every human label in double quotes, e.g. C1 "API Gateway".
   const labels = new Set<string>();
-  for (const line of canvas.split("\n")) {
-    const shapeLabel = line.match(/^[^:]+:\s*(.+)$/)?.[1];
-    if (shapeLabel && shapeLabel !== "(unlabeled)") labels.add(shapeLabel);
-    for (const endpoint of line.split(" -> ")) {
-      const label = endpoint.trim();
-      if (label && label !== "(unlabeled)" && !label.includes(":")) labels.add(label);
-    }
+  for (const match of canvas.matchAll(/"([^"]+)"/g)) {
+    const label = match[1]?.trim();
+    if (label) labels.add(label);
   }
   return !labels.size || [...labels].some((label) => content.toLocaleLowerCase().includes(label.toLocaleLowerCase()));
 }

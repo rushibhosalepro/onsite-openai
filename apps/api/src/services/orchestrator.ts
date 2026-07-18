@@ -13,6 +13,23 @@ function elapsedMinutes(context: RoundContext) {
   return (Date.now() - context.round.startedAt.getTime()) / 60_000;
 }
 
+function hardCapMinutes(context: RoundContext) {
+  return (
+    context.round.plannedMinutes +
+    Math.max(2, context.round.plannedMinutes * 0.4)
+  );
+}
+
+function roundPacing(context: RoundContext) {
+  const elapsed = elapsedMinutes(context);
+  return {
+    elapsed,
+    plannedMinutes: context.round.plannedMinutes,
+    mayEnd: elapsed >= context.round.plannedMinutes / 2,
+    mustEnd: elapsed >= hardCapMinutes(context),
+  };
+}
+
 function pacingNote(context: RoundContext) {
   const elapsed = elapsedMinutes(context);
   if (elapsed >= context.round.plannedMinutes) return "The planned time has elapsed. Wrap up if objectives are complete.";
@@ -108,8 +125,7 @@ async function activateSystemDesign(interviewId: string, codingContext: RoundCon
 async function forceTransitionIfTimedOut(interviewId: string) {
   const context = await interviewRepository.getActiveRoundContext(interviewId);
   if (!context) return false;
-  const hardCapMinutes = context.round.plannedMinutes + Math.max(2, context.round.plannedMinutes * 0.4);
-  if (elapsedMinutes(context) < hardCapMinutes) return false;
+  if (!roundPacing(context).mustEnd) return false;
   const report = {
     summary: `The ${context.round.type} round reached its hard time cap before the interviewer requested completion.`,
     scores: timeoutScores(context.round.type),
@@ -203,6 +219,16 @@ export const orchestrator = {
     const interview = await interviewRepository.get(interviewId);
     if (!interview) throw new ApiError(404, "Interview not found");
     return interview;
+  },
+
+  async getVoicePacing(interviewId: string) {
+    const context = await interviewRepository.getActiveRoundContext(interviewId);
+    if (!context)
+      throw new ApiError(
+        409,
+        "Voice pacing is available while an interview round is active.",
+      );
+    return roundPacing(context);
   },
 
   async advanceRound(interviewId: string) {

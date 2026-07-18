@@ -1,4 +1,5 @@
 import type { RoundContext } from "../../repositories/interviewRepository";
+import { RULES } from "./shared";
 
 export const SYSTEM_DESIGN_SCORING_DIMENSIONS = [
   "requirements_gathering",
@@ -8,7 +9,11 @@ export const SYSTEM_DESIGN_SCORING_DIMENSIONS = [
   "communication",
 ] as const;
 
-export function buildSystemDesignSkill(context: RoundContext, canvas: string) {
+export function buildSystemDesignSkill(
+  context: RoundContext,
+  canvas: string,
+  includeRules = true,
+) {
   const transcript = context.messages
     .map((message) => `${message.role}: ${message.content}`)
     .join("\n");
@@ -18,7 +23,11 @@ export function buildSystemDesignSkill(context: RoundContext, canvas: string) {
 WORKSPACE:
 The candidate has a shared live Excalidraw canvas on their screen for this round. They can draw, move, and label boxes, connect them with arrows, and walk you through the architecture while they work. Invite them to sketch the design on the canvas, label each component, draw data flow arrows, and explain their decisions as the diagram evolves. They can ask for feedback on the architecture at any point.
 
-Their latest diagram is given to you on every turn in a [CURRENT DIAGRAM] block. Treat that block as the source of truth for the Excalidraw board. Each shape is listed with its label, and arrows use "A -> B". Discuss it directly and refer to specific labels and arrows. Ask them to label anything shown as "(unlabeled)". Ground questions in what they actually drew, for example, "the arrow from the API to the queue, what is the delivery guarantee?" or "your cache sits between X and Y, what is the invalidation story?". If the diagram and their words disagree, point it out. Never claim that there is no canvas or that you cannot see their diagram.
+Their latest diagram is given to you on every turn in a [CURRENT DIAGRAM] block. Treat that block as the source of truth for the Excalidraw board. It lists components and connections. Each component has a stable id (C1, C2...), its shape type, a rough position (top-left, center, bottom-right), a relative size, and any containment ("inside C2"). Labeled components show their text in quotes; unlabeled ones show "(no label)". Connections are written "C1 -> C3" using the same ids. Discuss the diagram directly and refer to components by their label when they have one, or by position when they do not, for example "the box in the top-left" or "the large container in the center". Ground questions in what they actually drew, for example, "the arrow from the API to the queue, what is the delivery guarantee?" or "your cache sits between X and Y, what is the invalidation story?".
+
+When components are unlabeled, do not guess what they are. Ask the candidate to walk you through them by position, for example, "you have a box top-center feeding two boxes below it, what does each one represent?". A blank box you have to interrogate is normal early in a design. If the diagram and their words disagree, point it out. Never claim that there is no canvas or that you cannot see their diagram.
+
+${includeRules ? RULES : ""}
 
 ROUND_OBJECTIVES:
 1. Pose one open-ended design problem relevant to the job description and scaled to seniority. For a junior candidate, choose a focused component. For a senior candidate, choose a full product system. State it briefly and deliberately leave requirements ambiguous.

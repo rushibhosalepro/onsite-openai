@@ -38,3 +38,5 @@ yarn-error.log*
 *.pem
 
 specs/SUBMISSION_PLAN.md
+specs/LAUNCH_PLAN_30_DAYS.md
+specs/VALIDATION.md

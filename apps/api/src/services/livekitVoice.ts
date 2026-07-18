@@ -7,6 +7,7 @@ import { RoundType, MessageRole } from "../../generated/prisma/client";
 import { buildHrSkill } from "../agents/skills/hr";
 import { buildCodingSkill } from "../agents/skills/coding";
 import { buildSystemDesignSkill } from "../agents/skills/systemDesign";
+import { RULES } from "../agents/skills/shared";
 import { serializeCanvas } from "../agents/systemDesignAgent";
 import { config, requireLiveKitConfig } from "../config";
 import { ApiError } from "../lib/http";
@@ -60,22 +61,23 @@ async function getActiveVoiceContext(interviewId: string) {
 function buildRoundVoiceInstructions(context: RoundContext) {
   const skill =
     context.round.type === RoundType.hr
-      ? buildHrSkill(context)
+      ? buildHrSkill(context, false)
       : context.round.type === RoundType.coding
-        ? buildCodingSkill(context)
+        ? buildCodingSkill(context, false)
         : buildSystemDesignSkill(
             context,
             serializeCanvas((context.workspace?.canvasScene ?? []) as unknown[]),
+            false,
           );
   const tools =
     context.round.type === RoundType.coding
       ? context.workspace?.problemStatement
-        ? "The coding problem is already visible on screen. Do not call push_problem again or replace the candidate's editor. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
-        : "Your available tools are push_problem, run_code, and end_round. Greet the candidate first, then call push_problem to put the full problem statement on screen, then give only a short instruction to read it. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
+        ? "The coding problem is already visible on screen. Do not call push_problem again or replace the candidate's editor. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. The candidate also has an Excalidraw canvas this round and may sketch their approach, data structures, or an example. Their latest drawing, when non-empty, is supplied on each spoken turn in a [CURRENT DIAGRAM] block. Reference its actual labels and shapes when they explain, and invite them to sketch if it helps. Never say you cannot see the canvas or the drawing. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
+        : "Your available tools are push_problem, run_code, and end_round. Greet the candidate first, then call push_problem to put the full problem statement on screen, then give only a short instruction to read it. The candidate's latest work is supplied on each spoken turn in a [CURRENT WORKSPACE] block. Analyze that block directly and name concrete code facts, never claim to fetch or read it. The candidate also has an Excalidraw canvas this round and may sketch their approach, data structures, or an example. Their latest drawing, when non-empty, is supplied on each spoken turn in a [CURRENT DIAGRAM] block. Reference its actual labels and shapes when they explain, and invite them to sketch if it helps. Never say you cannot see the canvas or the drawing. When the candidate says they are done or asks to test, call run_code exactly once and report only its real stdout, stderr, and exit result. If the current workspace says the editor is empty, say exactly: \"Looks like you haven't started yet. Take your time, and let me know when you want me to look.\""
       : context.round.type === RoundType.system_design
         ? "The candidate's latest diagram is supplied on each spoken turn in a [CURRENT DIAGRAM] block. Reference its actual labels and arrows directly, then ask one focused follow-up. Never claim to fetch, read, or check the diagram. Your only tool is end_round."
         : "Your only available tool is end_round.";
-  return `${skill}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. Speak naturally, keep responses concise, and ask one question at a time. ${tools} Do not claim to call, describe, or promise any unavailable tool. When the round objectives are genuinely complete, call end_round with the exact scoring dimensions required above. The server decides whether a transition is allowed.`;
+  return `${skill}\n\n${RULES}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. Speak naturally and keep responses concise. The running conversation is your memory. Do not restart, re-greet, or re-ask a question already asked in this round. ${tools} Do not claim to call, describe, or promise any unavailable tool. When the round objectives are genuinely complete, call end_round with the exact scoring dimensions required above. The server decides whether a transition is allowed.`;
 }
 
 function roomName(interviewId: string) {

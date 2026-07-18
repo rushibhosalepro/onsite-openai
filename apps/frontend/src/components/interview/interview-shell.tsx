@@ -5,19 +5,26 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
-  BarVisualizer,
+  useIsSpeaking,
   useLocalParticipant,
   useRoomContext,
   useTranscriptions,
   useVoiceAssistant,
 } from "@livekit/components-react";
-import { ConnectionState, ParticipantEvent, RoomEvent } from "livekit-client";
+import { AgentAudioVisualizerBar } from "@/components/agent-audio-visualizer-bar";
+import {
+  ConnectionState,
+  ParticipantEvent,
+  RoomEvent,
+  Track,
+} from "livekit-client";
 import {
   CheckCircle2,
   Code2,
   FlaskConical,
   LoaderCircle,
   MessageSquareText,
+  Mic,
   Play,
   Send,
   Timer,
@@ -43,17 +50,26 @@ import { VoiceSession } from "@/components/interview/voice-toggle";
 const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
   ssr: false,
 });
-const Excalidraw = dynamic(
-  () => import("@excalidraw/excalidraw").then((module) => module.Excalidraw),
-  { ssr: false },
+const ExcalidrawCanvas = dynamic(
+  () => import("@/components/interview/excalidraw-canvas"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        Loading canvas...
+      </div>
+    ),
+  },
 );
 
 const roundLabel = (type: string) =>
   type === "hr" ? "HR" : type === "system_design" ? "System design" : "Coding";
 
+const interviewerNameFor = (type: string | undefined) =>
+  type === "hr" ? "Priya" : type === "system_design" ? "Dana" : "Mateo";
+
 const workspaceTopic = "onsite.workspace";
 const workspaceEncoder = new TextEncoder();
-const workspaceHeartbeatMs = 15_000;
 
 type VoiceWorkspaceUpdate =
   | {
@@ -108,8 +124,14 @@ function serializeCanvasForVoice(scene: unknown[]) {
         `${labelFor(bindingId(element.startBinding))} -> ${labelFor(bindingId(element.endBinding))}`,
     );
   const standaloneText = elements
-    .filter((element) => element.type === "text" && typeof element.containerId !== "string")
-    .map((element) => `text: ${labelFor(typeof element.id === "string" ? element.id : undefined)}`);
+    .filter(
+      (element) =>
+        element.type === "text" && typeof element.containerId !== "string",
+    )
+    .map(
+      (element) =>
+        `text: ${labelFor(typeof element.id === "string" ? element.id : undefined)}`,
+    );
   return [...shapes, ...arrows, ...standaloneText].join("\n");
 }
 
@@ -117,25 +139,30 @@ function sameCanvasScene(left: unknown[], right: unknown[]) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function workspaceUpdateForVoice(
+function workspaceUpdatesForVoice(
   activeRoundType: "hr" | "coding" | "system_design" | undefined,
   workspace: Workspace | null,
-): VoiceWorkspaceUpdate | null {
-  if (!workspace) return null;
+): VoiceWorkspaceUpdate[] {
+  if (!workspace) return [];
+  const canvas: VoiceWorkspaceUpdate = {
+    kind: "canvas",
+    serialized: serializeCanvasForVoice(workspace.canvasScene),
+  };
   if (activeRoundType === "coding") {
-    return {
-      kind: "code",
-      language: workspace.editorLanguage,
-      code: workspace.editorCode,
-      problemTitle: workspace.problemTitle,
-      problemStatement: workspace.problemStatement,
-      lastRun: workspace.lastRun,
-    };
+    return [
+      {
+        kind: "code",
+        language: workspace.editorLanguage,
+        code: workspace.editorCode,
+        problemTitle: workspace.problemTitle,
+        problemStatement: workspace.problemStatement,
+        lastRun: workspace.lastRun,
+      },
+      canvas,
+    ];
   }
-  if (activeRoundType === "system_design") {
-    return { kind: "canvas", serialized: serializeCanvasForVoice(workspace.canvasScene) };
-  }
-  return null;
+  if (activeRoundType === "system_design") return [canvas];
+  return [];
 }
 
 function VoiceWorkspacePublisher({
@@ -149,37 +176,57 @@ function VoiceWorkspacePublisher({
 }) {
   const room = useRoomContext();
   const { localParticipant } = useLocalParticipant();
+  const lastPublishedPayloads = useRef(new Map<string, string>());
   const previousRoundType = useRef(activeRoundType);
-  const previousProblemStatement = useRef(workspace.problemStatement);
   const update = useMemo(
-    () => workspaceUpdateForVoice(activeRoundType, workspace),
+    () => workspaceUpdatesForVoice(activeRoundType, workspace),
     [activeRoundType, workspace],
   );
 
-  const publish = useCallback(
-    async () => {
-      const next = workspaceUpdateForVoice(activeRoundType, workspaceRef.current);
-      if (!next || room.state !== ConnectionState.Connected) return;
-      try {
+  const publish = useCallback(async (resetDedupe = false) => {
+    if (resetDedupe) lastPublishedPayloads.current.clear();
+    const nextUpdates = workspaceUpdatesForVoice(
+      activeRoundType,
+      workspaceRef.current,
+    );
+    if (nextUpdates.length === 0 || room.state !== ConnectionState.Connected)
+      return;
+    try {
+      for (const next of nextUpdates) {
+        const key = `${activeRoundType ?? "none"}:${next.kind}`;
+        const fingerprint =
+          next.kind === "code"
+            ? JSON.stringify({
+                language: next.language,
+                code: next.code,
+                problemTitle: next.problemTitle,
+                problemStatement: next.problemStatement,
+              })
+            : next.serialized;
+        if (lastPublishedPayloads.current.get(key) === fingerprint) continue;
         await localParticipant.publishData(
           workspaceEncoder.encode(JSON.stringify(next)),
           { reliable: true, topic: workspaceTopic },
         );
+        lastPublishedPayloads.current.set(key, fingerprint);
         console.info("[voice] Published workspace update.", {
           round: activeRoundType,
           kind: next.kind,
-          length: next.kind === "code" ? next.code.length : next.serialized.length,
-          preview: next.kind === "canvas" ? next.serialized.slice(0, 240) : undefined,
+          length:
+            next.kind === "code" ? next.code.length : next.serialized.length,
+          preview:
+            next.kind === "canvas"
+              ? next.serialized.slice(0, 240)
+              : undefined,
         });
-      } catch (error) {
-        console.warn("[voice] Unable to publish workspace update.", error);
       }
-    },
-    [activeRoundType, localParticipant, room, workspaceRef],
-  );
+    } catch (error) {
+      console.warn("[voice] Unable to publish workspace update.", error);
+    }
+  }, [activeRoundType, localParticipant, room, workspaceRef]);
 
   useEffect(() => {
-    const publishCurrentWorkspace = () => void publish();
+    const publishCurrentWorkspace = () => void publish(true);
     room.on(RoomEvent.Connected, publishCurrentWorkspace);
     room.on(RoomEvent.ParticipantConnected, publishCurrentWorkspace);
     room.on(RoomEvent.Reconnected, publishCurrentWorkspace);
@@ -192,81 +239,70 @@ function VoiceWorkspacePublisher({
   }, [publish, room]);
 
   useEffect(() => {
-    if (!update) return;
-    const heartbeat = window.setInterval(() => void publish(), workspaceHeartbeatMs);
-    return () => window.clearInterval(heartbeat);
-  }, [publish, update]);
-
-  useEffect(() => {
-    if (!update) return;
-    const delay = update.kind === "code" ? 750 : 1_000;
+    if (update.length === 0) return;
+    const delay = activeRoundType === "coding" ? 750 : 1_000;
     const timer = window.setTimeout(() => void publish(), delay);
     return () => window.clearTimeout(timer);
   }, [publish, update]);
 
   useEffect(() => {
-    if (
-      activeRoundType === "coding" &&
-      workspace.problemStatement &&
-      workspace.problemStatement !== previousProblemStatement.current
-    ) {
-      void publish();
-    }
-    previousProblemStatement.current = workspace.problemStatement;
-  }, [activeRoundType, publish, workspace.problemStatement]);
-
-  useEffect(() => {
     if (activeRoundType !== previousRoundType.current) {
       previousRoundType.current = activeRoundType;
-      void publish();
+      void publish(true);
     }
   }, [activeRoundType, publish]);
 
   return null;
 }
 
-const CanvasWorkspace = memo(function CanvasWorkspace({
-  initialScene,
-  onLiveChange,
-  onPersist,
-}: {
-  initialScene: unknown[];
-  onLiveChange: (scene: unknown[]) => void;
-  onPersist: (scene: unknown[]) => void;
-}) {
-  const initialData = useRef({ elements: initialScene as never[] });
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestScene = useRef(initialScene);
-  const persist = useCallback(
-    (elements: readonly unknown[]) => {
-      const scene = [...elements];
-      if (sameCanvasScene(latestScene.current, scene)) return;
-      latestScene.current = scene;
-      console.info("[canvas] Local scene changed.", {
-        elements: scene.length,
-        preview: serializeCanvasForVoice(scene).slice(0, 240),
-      });
-      onLiveChange(scene);
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => {
-        console.info("[canvas] Persisting scene.", {
+const CanvasWorkspace = memo(
+  function CanvasWorkspace({
+    initialScene,
+    onLiveChange,
+    onPersist,
+  }: {
+    initialScene: unknown[];
+    onLiveChange: (scene: unknown[]) => void;
+    onPersist: (scene: unknown[]) => void;
+  }) {
+    const initialData = useRef({ elements: initialScene as never[] });
+    const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const latestScene = useRef(initialScene);
+    const persist = useCallback(
+      (elements: readonly unknown[]) => {
+        const scene = [...elements];
+        if (sameCanvasScene(latestScene.current, scene)) return;
+        latestScene.current = scene;
+        console.info("[canvas] Local scene changed.", {
           elements: scene.length,
           preview: serializeCanvasForVoice(scene).slice(0, 240),
         });
-        onPersist(scene);
-      }, 500);
-    },
-    [onLiveChange, onPersist],
-  );
-  useEffect(
-    () => () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-    },
-    [],
-  );
-  return <Excalidraw initialData={initialData.current} onChange={persist} />;
-}, (previous, next) =>
-  previous.onLiveChange === next.onLiveChange && previous.onPersist === next.onPersist);
+        onLiveChange(scene);
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => {
+          console.info("[canvas] Persisting scene.", {
+            elements: scene.length,
+            preview: serializeCanvasForVoice(scene).slice(0, 240),
+          });
+          onPersist(scene);
+        }, 500);
+      },
+      [onLiveChange, onPersist],
+    );
+    useEffect(
+      () => () => {
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+      },
+      [],
+    );
+    return (
+      <ExcalidrawCanvas initialData={initialData.current} onChange={persist} />
+    );
+  },
+  (previous, next) =>
+    previous.onLiveChange === next.onLiveChange &&
+    previous.onPersist === next.onPersist,
+);
 
 function InterviewMessage({
   role,
@@ -356,12 +392,16 @@ function normalizeTranscriptContent(content: string) {
     .trim();
 }
 
-function isFinalTranscription(stream: ReturnType<typeof useTranscriptions>[number]) {
+function isFinalTranscription(
+  stream: ReturnType<typeof useTranscriptions>[number],
+) {
   const value = stream.streamInfo.attributes?.["lk.transcription_final"];
   return value === "true";
 }
 
-function transcriptSegmentKey(stream: ReturnType<typeof useTranscriptions>[number]) {
+function transcriptSegmentKey(
+  stream: ReturnType<typeof useTranscriptions>[number],
+) {
   return `${stream.participantInfo.identity}:${stream.streamInfo.attributes?.["lk.segment_id"] ?? stream.streamInfo.id}`;
 }
 
@@ -412,7 +452,10 @@ function LiveTranscript({
     localParticipant.on(ParticipantEvent.IsSpeakingChanged, onSpeakingChanged);
     if (localParticipant.isSpeaking) onSpeakingChanged(true);
     return () => {
-      localParticipant.off(ParticipantEvent.IsSpeakingChanged, onSpeakingChanged);
+      localParticipant.off(
+        ParticipantEvent.IsSpeakingChanged,
+        onSpeakingChanged,
+      );
     };
   }, [localParticipant]);
 
@@ -436,7 +479,10 @@ function LiveTranscript({
 
   useEffect(() => {
     const newCompletedStream = visibleStreams.some((stream) => {
-      if (!stream.text.trim() || refreshedStreamIds.current.has(stream.streamInfo.id))
+      if (
+        !stream.text.trim() ||
+        refreshedStreamIds.current.has(stream.streamInfo.id)
+      )
         return false;
       if (!isFinalTranscription(stream)) return false;
       refreshedStreamIds.current.add(stream.streamInfo.id);
@@ -454,7 +500,8 @@ function LiveTranscript({
         : "interviewer";
     const timestamp =
       role === "candidate"
-        ? candidateTimestampByStream[stream.streamInfo.id] ?? stream.streamInfo.timestamp
+        ? (candidateTimestampByStream[stream.streamInfo.id] ??
+          stream.streamInfo.timestamp)
         : stream.streamInfo.timestamp;
     return {
       id: stream.streamInfo.id,
@@ -476,7 +523,8 @@ function LiveTranscript({
     const persisted = savedByContent.get(key)?.shift();
     return persisted ? { ...message, createdAt: persisted.createdAt } : message;
   });
-  for (const remaining of savedByContent.values()) mergedMessages.push(...remaining);
+  for (const remaining of savedByContent.values())
+    mergedMessages.push(...remaining);
 
   const mostRecentByContent = new Map<string, number>();
   const dedupedMessages = mergedMessages.filter((message) => {
@@ -484,7 +532,10 @@ function LiveTranscript({
     const timestamp = new Date(message.createdAt).getTime();
     const previousTimestamp = mostRecentByContent.get(key);
     const windowMs = message.role === "interviewer" ? 90_000 : 10_000;
-    if (previousTimestamp !== undefined && Math.abs(timestamp - previousTimestamp) < windowMs)
+    if (
+      previousTimestamp !== undefined &&
+      Math.abs(timestamp - previousTimestamp) < windowMs
+    )
       return false;
     mostRecentByContent.set(key, timestamp);
     return true;
@@ -495,58 +546,121 @@ function LiveTranscript({
 
 function VoiceStage({
   interviewerName,
-  round,
   compact = false,
 }: {
   interviewerName: string;
-  round: string;
   compact?: boolean;
 }) {
   const { audioTrack, state } = useVoiceAssistant();
+  const { localParticipant, microphoneTrack } = useLocalParticipant();
+  const candidateIsSpeaking = useIsSpeaking(localParticipant);
+  const interviewerIsSpeaking = state === "speaking";
+  const interviewerActive = interviewerIsSpeaking && !candidateIsSpeaking;
+  const candidateActive = candidateIsSpeaking;
+  const candidateTrackRef = microphoneTrack
+    ? {
+        participant: localParticipant,
+        publication: microphoneTrack,
+        source: Track.Source.Microphone,
+      }
+    : undefined;
   const status =
     state === "speaking"
       ? "Speaking"
       : state === "connecting"
         ? "Connecting"
         : "Listening";
+  const interviewerStatusDot =
+    state === "speaking"
+      ? "bg-emerald-500 motion-safe:animate-pulse"
+      : state === "connecting"
+        ? "bg-amber-500"
+        : "bg-white/40";
+  const stageClass = compact
+    ? "flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-3"
+    : "flex h-full min-h-0 w-full flex-1 flex-row items-center justify-center gap-6";
+  const interviewerFlex = "h-80 w-80";
+  const candidateFlex = "h-80 w-80";
 
   return (
     <section
       className={
         compact
-          ? "flex w-full shrink-0 flex-col items-center justify-center border-b p-4 text-center lg:w-[26%] lg:border-r lg:border-b-0"
-          : "flex min-h-0 flex-1 flex-col items-center justify-center p-6 text-center lg:p-10"
+          ? "flex h-full min-h-0 w-full shrink-0 flex-col border-b p-3 lg:w-[26%] lg:border-r lg:border-b-0"
+          : "flex h-full min-h-0 flex-1 flex-col p-6 lg:px-10 lg:py-8"
       }
     >
-      <Badge variant="secondary">Live voice interview</Badge>
-      <h1
-        className={`font-semibold tracking-tight ${
-          compact ? "mt-3 text-xl" : "mt-5 text-3xl"
-        }`}
-      >
-        {interviewerName}
-      </h1>
-      <p className="mt-2 text-muted-foreground">{round} interviewer</p>
-      <div
-        className={`flex w-full flex-col rounded-2xl border bg-card shadow-sm ${
-          compact ? "mt-4 max-w-xs gap-3 p-4" : "mt-8 max-w-xl gap-4 p-7"
-        }`}
-      >
-        <BarVisualizer
-          state={state}
-          trackRef={audioTrack}
-          barCount={12}
-          options={{ minHeight: compact ? 10 : 18, maxHeight: compact ? 44 : 90 }}
-          className={`flex w-full items-center justify-center gap-2 [&_.lk-audio-bar]:block [&_.lk-audio-bar]:w-2 [&_.lk-audio-bar]:rounded-full [&_.lk-audio-bar]:bg-primary [&_.lk-audio-bar]:transition-[height] ${
-            compact ? "h-16" : "h-28"
+      <div className={stageClass}>
+        <div className="relative shrink-0">
+          <div
+            className={`relative flex min-w-0 flex-col overflow-hidden rounded-3xl bg-gradient-to-b from-neutral-800 to-neutral-950 transition-all ${interviewerFlex} ${
+              interviewerActive
+                ? "ring-2 ring-violet-500 [box-shadow:0_0_34px_rgb(139_92_246_/_0.35)]"
+                : "ring-1 ring-white/10"
+            }`}
+            aria-label="Interviewer voice activity"
+            role="img"
+          >
+            <span className="absolute left-3 top-3 z-10 rounded-full bg-white/95 px-3 py-1 text-xs font-medium text-neutral-900 shadow-sm">
+              {interviewerName}
+            </span>
+            <span className="absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-full bg-white/10 text-white backdrop-blur">
+              <Mic className="size-4" aria-label="Interviewer microphone" />
+            </span>
+
+            <div className="flex min-h-0 flex-1 items-center justify-center px-4 pb-14 pt-11">
+              <AgentAudioVisualizerBar
+                size="lg"
+                state={state}
+                barCount={5}
+                audioTrack={audioTrack}
+                className="h-24 text-white"
+              />
+            </div>
+
+            <div className="absolute inset-x-3 bottom-3 z-10 flex">
+              <span
+                className="flex w-fit items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-xs font-medium text-white/90 backdrop-blur"
+                aria-live="polite"
+              >
+                <span className={`size-2 rounded-full ${interviewerStatusDot}`} />
+                {status}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={`relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-3xl bg-gradient-to-b from-neutral-800 to-neutral-950 px-4 pb-10 pt-10 transition-all ${candidateFlex} ${
+            candidateActive
+              ? "ring-2 ring-violet-500 [box-shadow:0_0_26px_rgb(139_92_246_/_0.3)]"
+              : "opacity-85 ring-1 ring-white/10"
           }`}
-        />
-        <p className="text-sm font-medium" aria-live="polite">
-          {status}
-        </p>
-        <p className="text-sm text-muted-foreground">
-          Speak naturally. Your conversation is saved as a transcript.
-        </p>
+          aria-label="Candidate voice activity"
+          role="img"
+        >
+          <span className="absolute left-3 top-3 z-10 rounded-full bg-white/95 px-3 py-1 text-xs font-medium text-neutral-900 shadow-sm">
+            You
+          </span>
+          <span className="absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-full bg-white/10 text-white backdrop-blur">
+            <Mic className="size-4" aria-label="Your microphone" />
+          </span>
+
+          <AgentAudioVisualizerBar
+            size="lg"
+            state={candidateActive ? "speaking" : "listening"}
+            barCount={5}
+            audioTrack={candidateTrackRef}
+            className="h-24 text-white"
+          />
+
+          <span className="absolute inset-x-3 bottom-3 z-10 flex w-fit items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-xs font-medium text-white/90 backdrop-blur">
+            <span
+              className={`size-2 rounded-full ${candidateActive ? "bg-emerald-500 motion-safe:animate-pulse" : "bg-white/40"}`}
+            />
+            {candidateActive ? "Speaking" : "Listening"}
+          </span>
+        </div>
       </div>
     </section>
   );
@@ -571,19 +685,34 @@ function CodingProblemTab({
         <div className="max-w-none space-y-3 p-4 text-sm leading-6">
           <ReactMarkdown
             components={{
-              h1: ({ children }) => <h3 className="text-lg font-semibold">{children}</h3>,
-              h2: ({ children }) => <h3 className="mt-5 text-base font-semibold">{children}</h3>,
-              h3: ({ children }) => <h4 className="mt-4 font-medium">{children}</h4>,
+              h1: ({ children }) => (
+                <h3 className="text-lg font-semibold">{children}</h3>
+              ),
+              h2: ({ children }) => (
+                <h3 className="mt-5 text-base font-semibold">{children}</h3>
+              ),
+              h3: ({ children }) => (
+                <h4 className="mt-4 font-medium">{children}</h4>
+              ),
               p: ({ children }) => <p className="mt-2">{children}</p>,
-              ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-5">{children}</ul>,
-              ol: ({ children }) => <ol className="mt-2 list-decimal space-y-1 pl-5">{children}</ol>,
+              ul: ({ children }) => (
+                <ul className="mt-2 list-disc space-y-1 pl-5">{children}</ul>
+              ),
+              ol: ({ children }) => (
+                <ol className="mt-2 list-decimal space-y-1 pl-5">{children}</ol>
+              ),
               code: ({ children, ...props }) => (
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs" {...props}>
+                <code
+                  className="rounded bg-muted px-1 py-0.5 font-mono text-xs"
+                  {...props}
+                >
                   {children}
                 </code>
               ),
               pre: ({ children }) => (
-                <pre className="mt-3 overflow-x-auto rounded bg-muted p-3 text-xs">{children}</pre>
+                <pre className="mt-3 overflow-x-auto rounded bg-muted p-3 text-xs">
+                  {children}
+                </pre>
               ),
             }}
           >
@@ -617,13 +746,20 @@ function TestCasesPanel({
           {results && (
             <span
               className={`text-xs font-medium ${
-                passedCount === results.length ? "text-emerald-600" : "text-red-500"
+                passedCount === results.length
+                  ? "text-emerald-600"
+                  : "text-red-500"
               }`}
             >
               {passedCount}/{results.length} passed
             </span>
           )}
-          <Button size="sm" variant="outline" onClick={onRunTests} disabled={busy}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onRunTests}
+            disabled={busy}
+          >
             <FlaskConical className="size-4" />
             Run tests
           </Button>
@@ -631,7 +767,9 @@ function TestCasesPanel({
       </div>
       <div className="min-h-0 divide-y overflow-y-auto">
         {tests.map((test, index) => {
-          const result = results?.find((item) => item.name === test.name) ?? results?.[index];
+          const result =
+            results?.find((item) => item.name === test.name) ??
+            results?.[index];
           return (
             <div key={`${test.name}-${index}`} className="px-3 py-2 text-xs">
               <div className="flex items-center gap-2">
@@ -760,18 +898,21 @@ function WorkspacePanel({
               </Button>
               {workspace.lastRun && (
                 <pre className="max-h-24 flex-1 overflow-auto rounded-md bg-muted p-3 text-xs">
-                  {workspace.lastRun.stdout || workspace.lastRun.stderr || "No output"}
+                  {workspace.lastRun.stdout ||
+                    workspace.lastRun.stderr ||
+                    "No output"}
                 </pre>
               )}
             </div>
-            {activeRoundType === "coding" && !!workspace.sampleTests?.length && (
-              <TestCasesPanel
-                busy={busy}
-                onRunTests={onRunTests}
-                results={testResults}
-                tests={workspace.sampleTests}
-              />
-            )}
+            {activeRoundType === "coding" &&
+              !!workspace.sampleTests?.length && (
+                <TestCasesPanel
+                  busy={busy}
+                  onRunTests={onRunTests}
+                  results={testResults}
+                  tests={workspace.sampleTests}
+                />
+              )}
           </div>
         </TabsContent>
         <TabsContent value="canvas" className="min-h-0 flex-1">
@@ -795,7 +936,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [testResults, setTestResults] = useState<SampleTestResult[] | null>(null);
+  const [testResults, setTestResults] = useState<SampleTestResult[] | null>(
+    null,
+  );
   const [seconds, setSeconds] = useState(0);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const workspaceRef = useRef<Workspace | null>(null);
@@ -804,36 +947,42 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
   const localWorkspaceOverlay = useRef<Partial<Workspace>>({});
   const workspaceSnapshotVersion = useRef(0);
   const workspaceWriteChain = useRef<Promise<void>>(Promise.resolve());
-  const activeRound = interview?.rounds.find((round) => round.status === "active");
-  const nextRound = interview?.rounds.find((round) => round.status === "pending");
+  const activeRound = interview?.rounds.find(
+    (round) => round.status === "active",
+  );
+  const nextRound = interview?.rounds.find(
+    (round) => round.status === "pending",
+  );
   const voiceRequested = searchParams.get("voice") === "1";
 
-  const applyServerWorkspace = useCallback((serverWorkspace: Workspace | null) => {
-    workspaceSnapshotVersion.current += 1;
-    const nextWorkspace =
-      serverWorkspace
+  const applyServerWorkspace = useCallback(
+    (serverWorkspace: Workspace | null) => {
+      workspaceSnapshotVersion.current += 1;
+      const nextWorkspace = serverWorkspace
         ? { ...serverWorkspace, ...localWorkspaceOverlay.current }
         : null;
-    workspaceRef.current = nextWorkspace;
-    setWorkspace(nextWorkspace);
-  }, []);
+      workspaceRef.current = nextWorkspace;
+      setWorkspace(nextWorkspace);
+    },
+    [],
+  );
 
   const refreshInterview = useCallback(
     (showError = false) => {
       const requestedWorkspaceVersion = workspaceSnapshotVersion.current;
       void api
-        .getInterview(interviewId)
+        .getInterview(interviewId, { voice: voiceRequested })
         .then((data) => {
-        setInterview(data);
-        if (workspaceSnapshotVersion.current === requestedWorkspaceVersion) {
-          applyServerWorkspace(data.workspace);
-        }
-      })
+          setInterview(data);
+          if (workspaceSnapshotVersion.current === requestedWorkspaceVersion) {
+            applyServerWorkspace(data.workspace);
+          }
+        })
         .catch((error) => {
           if (showError) toast.error(error.message);
         });
     },
-    [applyServerWorkspace, interviewId],
+    [applyServerWorkspace, interviewId, voiceRequested],
   );
 
   useEffect(() => {
@@ -849,9 +998,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
         Math.max(
           0,
           round.plannedMinutes * 60 -
-            Math.floor(
-              (Date.now() - new Date(startedAt).getTime()) / 1000,
-            ),
+            Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000),
         ),
       );
     update();
@@ -865,7 +1012,12 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     const intervalMs = voiceRequested && !startedAt ? 2_000 : 15_000;
     const pollTimer = window.setInterval(refreshInterview, intervalMs);
     return () => window.clearInterval(pollTimer);
-  }, [activeRound?.id, activeRound?.startedAt, refreshInterview, voiceRequested]);
+  }, [
+    activeRound?.id,
+    activeRound?.startedAt,
+    refreshInterview,
+    voiceRequested,
+  ]);
 
   const countdown = useMemo(
     () =>
@@ -890,7 +1042,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
             }
           }
           applyServerWorkspace(savedWorkspace);
-        })
+        });
       return workspaceWriteChain.current.catch((error) => {
         toast.error(
           error instanceof Error ? error.message : "Unable to save workspace",
@@ -938,7 +1090,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
 
   const handleCodeChange = useCallback(
     (editorCode: string) => {
-      console.info("[workspace] Monaco code changed.", { length: editorCode.length });
+      console.info("[workspace] Monaco code changed.", {
+        length: editorCode.length,
+      });
       syncWorkspace({ editorCode });
     },
     [syncWorkspace],
@@ -954,7 +1108,11 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       canvasScene,
     };
     const currentWorkspace = workspaceRef.current;
-    if (!currentWorkspace || sameCanvasScene(currentWorkspace.canvasScene, canvasScene)) return;
+    if (
+      !currentWorkspace ||
+      sameCanvasScene(currentWorkspace.canvasScene, canvasScene)
+    )
+      return;
     const nextWorkspace = { ...currentWorkspace, canvasScene };
     workspaceRef.current = nextWorkspace;
     setWorkspace(nextWorkspace);
@@ -974,12 +1132,16 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       await flushCodeWorkspace();
       const result = await api.sendMessage(interviewId, message.trim());
       setInterview((current) =>
-        current ? { ...current, messages: result.messages, rounds: result.rounds } : current,
+        current
+          ? { ...current, messages: result.messages, rounds: result.rounds }
+          : current,
       );
       applyServerWorkspace(result.workspace);
       setMessage("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to send message");
+      toast.error(
+        error instanceof Error ? error.message : "Unable to send message",
+      );
     } finally {
       setBusy(false);
     }
@@ -997,7 +1159,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       );
       setWorkspace((current) => (current ? { ...current, lastRun } : current));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to run code");
+      toast.error(
+        error instanceof Error ? error.message : "Unable to run code",
+      );
     } finally {
       setBusy(false);
     }
@@ -1015,7 +1179,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       );
       setTestResults(results);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to run test cases");
+      toast.error(
+        error instanceof Error ? error.message : "Unable to run test cases",
+      );
     } finally {
       setBusy(false);
     }
@@ -1033,7 +1199,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       await api.finishInterview(interviewId);
       router.push(`/interview/${interviewId}/report`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to finish interview");
+      toast.error(
+        error instanceof Error ? error.message : "Unable to finish interview",
+      );
     } finally {
       setBusy(false);
     }
@@ -1047,15 +1215,8 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
     );
   }
 
-  const workspaceVisible = activeRound?.type === "coding" || activeRound?.type === "system_design";
-  const interviewerName = activeRound
-    ? activeRound.type === "hr"
-      ? "Priya"
-      : activeRound.type === "coding"
-        ? "Mateo"
-        : "Dana"
-    : "Interview complete";
-
+  const workspaceVisible =
+    activeRound?.type === "coding" || activeRound?.type === "system_design";
   return (
     <VoiceSession
       interviewId={interviewId}
@@ -1063,7 +1224,12 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       autoStart={voiceRequested}
       activeRoundType={activeRound?.type}
     >
-      {({ connected: voiceConnected, controls, reviewControl, startControl }) => (
+      {({
+        connected: voiceConnected,
+        controls,
+        reviewControl,
+        startControl,
+      }) => (
         <main className="flex h-screen min-h-0 flex-col bg-background">
           <nav className="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4 text-sm">
             <div className="min-w-0 truncate font-medium">
@@ -1075,7 +1241,9 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
               </Badge>
               <span className="hidden items-center gap-1 text-muted-foreground sm:flex">
                 <Timer className="size-3.5" />
-                {voiceRequested && !activeRound?.startedAt ? "Starting..." : countdown}
+                {voiceRequested && !activeRound?.startedAt
+                  ? "Starting..."
+                  : countdown}
               </span>
               <span className="hidden text-muted-foreground lg:inline">
                 Next: {nextRound ? roundLabel(nextRound.type) : "Report"}
@@ -1096,7 +1264,12 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
               ) : (
                 startControl
               )}
-              <Button size="sm" variant="outline" onClick={() => void finish()} disabled={busy}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void finish()}
+                disabled={busy}
+              >
                 <span className="hidden sm:inline">Finish interview</span>
                 <span className="sm:hidden">Finish</span>
               </Button>
@@ -1130,10 +1303,11 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                   />
                 </aside>
               )}
-              <div className={`flex min-h-0 flex-1 ${workspaceVisible ? "flex-col lg:flex-row" : ""}`}>
+              <div
+                className={`flex min-h-0 flex-1 ${workspaceVisible ? "flex-col lg:flex-row" : ""}`}
+              >
                 <VoiceStage
-                  interviewerName={interviewerName}
-                  round={activeRound ? roundLabel(activeRound.type) : "Interview"}
+                  interviewerName={interviewerNameFor(activeRound?.type)}
                   compact={workspaceVisible}
                 />
                 {workspaceVisible && (

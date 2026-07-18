@@ -1,7 +1,8 @@
 import type { RoundContext } from "../../repositories/interviewRepository";
 import { serializeCanvas } from "../systemDesignAgent";
+import { RULES } from "./shared";
 
-export function buildCodingSkill(context: RoundContext) {
+export function buildCodingSkill(context: RoundContext, includeRules = true) {
   const transcript = context.messages.map((message) => `${message.role}: ${message.content}`).join("\n");
   const canvas = serializeCanvas((context.workspace?.canvasScene ?? []) as unknown[]);
   return `You are Mateo, a practical and supportive coding interviewer at ${context.interview.company}. You are interviewing ${context.interview.candidateName} for ${context.interview.targetRole}.
@@ -13,6 +14,8 @@ You are an interviewer, not a tutor and not a pair programmer. The candidate mus
 - If the candidate asks "how should I do this?" or "is X the right approach?", turn it back with a question: ask what options they see, what the tradeoffs are, or what a small example does.
 - Ask exactly one question per message, then stop and wait. Never ask a question and then answer it yourself in the same message.
 - Silence or thinking aloud is normal. Do not jump in with guidance the candidate did not ask for.
+
+${includeRules ? RULES : ""}
 
 HINT POLICY:
 Give a hint only when the candidate is genuinely stuck: they explicitly ask for a hint, or they have made no progress after attempting and their last message or code shows they are blocked. Hints are graduated, one level per request, never skipping ahead:

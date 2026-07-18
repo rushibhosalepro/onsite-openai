@@ -93,7 +93,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     }),
-  getInterview: (id: string) => request<Interview>(`/api/interviews/${id}`),
+  getInterview: (id: string, options?: { voice?: boolean }) =>
+    request<Interview>(
+      `/api/interviews/${id}${options?.voice ? "?voice=1" : ""}`,
+    ),
   sendMessage: (id: string, content: string) =>
     request<{ messages: Message[]; workspace: Workspace; rounds: Round[] }>(
       `/api/interviews/${id}/messages`,

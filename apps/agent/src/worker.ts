@@ -7,6 +7,9 @@ import { z } from "zod";
 const HR_AGENT_NAME = "onsite-hr";
 const MAX_ROOM_CONNECT_ATTEMPTS = 3;
 const ROOM_CONNECT_RETRY_DELAY_MS = 1_500;
+const VOICE_PACING_POLL_MS = 20_000;
+const TIME_UP_INSTRUCTION =
+  "TIME_UP: The server says this round has reached its hard time cap. Give exactly one short closing sentence, ask no new questions, then call end_round now with the complete structured report.";
 const requiredEnvironment = [
   "OPENAI_REALTIME_API_KEY",
   "LIVEKIT_URL",
@@ -41,6 +44,24 @@ type VoiceContext = {
 type VoiceAdvanceResponse =
   | { completed: true }
   | { completed: false; next: VoiceContext };
+
+type VoicePacing = {
+  elapsed: number;
+  plannedMinutes: number;
+  mayEnd: boolean;
+  mustEnd: boolean;
+};
+
+function fallbackRoundReport(context: VoiceContext) {
+  return {
+    summary: `The ${roundLabel[context.roundType]} round reached the server hard time cap before the interviewer submitted a report.`,
+    scores: Object.fromEntries(
+      context.scoringDimensions.map((dimension) => [dimension, 1]),
+    ),
+    strengths: [],
+    concerns: ["The round ended at the server-enforced hard time cap."],
+  };
+}
 
 type VoiceRunResult = {
   ok: boolean;
@@ -271,6 +292,7 @@ function parseWorkspaceDataMessage(payload: Uint8Array): WorkspaceDataMessage | 
 
 class InterviewRoundAgent extends voice.Agent {
   private workspaceContextItemId: string | undefined;
+  private lastInjectedWorkspace: string | undefined;
 
   constructor(
     private readonly context: VoiceContext,
@@ -288,6 +310,7 @@ class InterviewRoundAgent extends voice.Agent {
   }
 
   async onEnter() {
+    await this.injectWorkspace("round-start");
     if (this.context.roundType === "coding" && !this.context.problemLoaded) {
       const greeting = this.session.generateReply({
         instructions: `Greet ${this.context.candidateName} by name and introduce yourself as ${this.context.interviewerName} in one short spoken sentence. Say you will run the Coding round and that you are pulling up a problem. Do not call a tool in this response.`,
@@ -316,6 +339,10 @@ class InterviewRoundAgent extends voice.Agent {
   }
 
   async onUserTurnCompleted(_chatCtx: llm.ChatContext) {
+    await this.injectWorkspace("candidate-turn");
+  }
+
+  private async injectWorkspace(source: "round-start" | "candidate-turn") {
     const workspace = this.getWorkspaceBlock();
     if (!workspace) {
       if (this.context.roundType !== "hr") {
@@ -323,6 +350,13 @@ class InterviewRoundAgent extends voice.Agent {
           round: this.context.roundType,
         });
       }
+      return;
+    }
+    if (workspace === this.lastInjectedWorkspace) {
+      console.info("[voice] Workspace injection skipped because the snapshot is unchanged.", {
+        round: this.context.roundType,
+        source,
+      });
       return;
     }
     const realtimeSession = this.getActivityOrThrow().realtimeLLMSession;
@@ -344,12 +378,19 @@ class InterviewRoundAgent extends voice.Agent {
         role: "developer",
         content: workspace,
       });
+      await realtimeSession.updateInstructions(
+        `${this.context.instructions}\n\nLIVE_WORKSPACE_SNAPSHOT:\n${workspace}\n\nThe snapshot above is current candidate work. Use it directly in your next response when relevant.`,
+      );
       await realtimeSession.updateChatCtx(realtimeContext);
       this.workspaceContextItemId = workspaceItem.id;
+      this.lastInjectedWorkspace = workspace;
       console.info("[voice] Workspace snapshot injected into Realtime session.", {
         round: this.context.roundType,
+        source,
         itemId: workspaceItem.id,
         characters: workspace.length,
+        preview: workspace.slice(0, 400),
+        instructionsUpdated: true,
       });
     } catch (error) {
       console.error("[voice] Unable to inject workspace into Realtime session.", {
@@ -383,11 +424,28 @@ export default defineAgent({
       let lastCandidateSpeechAt = Date.now();
       let workspaceMonitorInFlight = false;
       let latestWorkspace: LatestWorkspace | undefined;
+      let latestCanvasWorkspace: LatestCanvasWorkspace | undefined;
       let latestWorkspaceVersion = 0;
       let lastNudgedWorkspaceVersion = 0;
       let reviewInFlight = false;
+      let hardCapWarningRoundId: string | undefined;
+      let forceHandoffInFlight = false;
+      let pacingTimer: ReturnType<typeof setInterval> | undefined;
       const seedWorkspaceFromContext = (context: VoiceContext) => {
         const snapshot = context.initialWorkspace;
+        if (context.canvasSnapshot && context.canvasSnapshot !== "Canvas is empty.") {
+          latestCanvasWorkspace = {
+            kind: "canvas",
+            serialized: context.canvasSnapshot,
+            updatedAt: Date.now(),
+            version: ++latestWorkspaceVersion,
+          };
+          console.info("[voice] Seeded canvas snapshot from persisted interview state.", {
+            interviewId,
+            round: context.roundType,
+            preview: context.canvasSnapshot.slice(0, 240),
+          });
+        }
         if (!snapshot) return;
         if (snapshot.kind === "code" && context.roundType === "coding") {
           latestWorkspace = {
@@ -500,9 +558,13 @@ export default defineAgent({
         if (!workspace) return null;
         if (
           activeContext.roundType === "coding" &&
-          activeContext.canvasSnapshot !== "Canvas is empty."
+          (latestCanvasWorkspace?.serialized ?? activeContext.canvasSnapshot) &&
+          (latestCanvasWorkspace?.serialized ?? activeContext.canvasSnapshot) !==
+            "Canvas is empty."
         ) {
-          return `${workspace}\n\n[CURRENT DIAGRAM]\n${capWorkspaceText(activeContext.canvasSnapshot)}`;
+          return `${workspace}\n\n[CURRENT DIAGRAM]\n${capWorkspaceText(
+            latestCanvasWorkspace?.serialized ?? activeContext.canvasSnapshot,
+          )}`;
         }
         return workspace;
       };
@@ -510,7 +572,7 @@ export default defineAgent({
       const updateLatestWorkspace = (update: WorkspaceDataMessage) => {
         const expectedKind =
           activeContext.roundType === "coding"
-            ? "code"
+            ? null
             : activeContext.roundType === "system_design"
               ? "canvas"
               : null;
@@ -543,6 +605,22 @@ export default defineAgent({
           };
         }
         if (update.kind === "canvas") {
+          if (activeContext.roundType === "coding") {
+            latestCanvasWorkspace = {
+              kind: "canvas",
+              serialized: update.serialized || "Canvas is empty.",
+              updatedAt: Date.now(),
+              version: ++latestWorkspaceVersion,
+            };
+            console.info("[voice] Workspace update received.", {
+              interviewId,
+              round: activeContext.roundType,
+              kind: update.kind,
+              contentLength: update.serialized.length,
+              preview: update.serialized.slice(0, 240),
+            });
+            return;
+          }
           const previous = latestWorkspace?.kind === "canvas" ? latestWorkspace : undefined;
           latestWorkspace = {
             kind: "canvas",
@@ -646,6 +724,7 @@ export default defineAgent({
                   });
                 }
                 activeContext = confirmedContext;
+                hardCapWarningRoundId = undefined;
                 seedWorkspaceFromContext(confirmedContext);
                 return llm.handoff({
                   agent: createRoundAgent(confirmedContext, true),
@@ -734,6 +813,129 @@ export default defineAgent({
           currentWorkspaceBlock,
           () => markVoiceRoundStarted(context),
         );
+      };
+
+      const swapToActiveVoiceRound = async (
+        context: VoiceContext,
+        reason: "model" | "hard-cap" | "server-sync",
+      ) => {
+        activeContext = context;
+        hardCapWarningRoundId = undefined;
+        seedWorkspaceFromContext(context);
+        session.updateAgent(createRoundAgent(context, true));
+        console.info("[voice] Agent swapped to the active server round.", {
+          interviewId,
+          roundId: context.roundId,
+          round: context.roundType,
+          reason,
+        });
+      };
+
+      const forceVoiceRoundHandoff = async () => {
+        if (forceHandoffInFlight) return;
+        forceHandoffInFlight = true;
+        const timedOutContext = activeContext;
+        try {
+          const transition = await workerRequest<VoiceAdvanceResponse>(
+            `/api/interviews/${interviewId}/advance-voice-round`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                report: fallbackRoundReport(timedOutContext),
+              }),
+            },
+          );
+          if (transition.completed) {
+            const closing = session.generateReply({
+              instructions:
+                "The server has completed the interview at its hard time cap. Give one concise closing line, tell the candidate their report is ready, and do not ask another question.",
+            });
+            void closing
+              .waitForPlayout()
+              .catch((error) =>
+                console.error("[voice] Final hard-cap closing did not finish.", error),
+              )
+              .finally(() => job.shutdown());
+            return;
+          }
+          const nextContext = await workerRequest<VoiceContext>(
+            `/api/interviews/${interviewId}/voice-context`,
+          );
+          await swapToActiveVoiceRound(nextContext, "hard-cap");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error("[voice] Hard-cap handoff request failed.", {
+            interviewId,
+            roundId: timedOutContext.roundId,
+            message,
+          });
+          try {
+            const serverContext = await workerRequest<VoiceContext>(
+              `/api/interviews/${interviewId}/voice-context`,
+            );
+            if (serverContext.roundId !== activeContext.roundId) {
+              await swapToActiveVoiceRound(serverContext, "server-sync");
+            }
+          } catch (syncError) {
+            console.error("[voice] Unable to synchronize after a hard-cap handoff failure.", {
+              interviewId,
+              message:
+                syncError instanceof Error ? syncError.message : String(syncError),
+            });
+          }
+        } finally {
+          forceHandoffInFlight = false;
+        }
+      };
+
+      const pollVoicePacing = async () => {
+        if (forceHandoffInFlight) return;
+        try {
+          const serverContext = await workerRequest<VoiceContext>(
+            `/api/interviews/${interviewId}/voice-context`,
+          );
+          if (serverContext.roundId !== activeContext.roundId) {
+            await swapToActiveVoiceRound(serverContext, "server-sync");
+            return;
+          }
+          const pacing = await workerRequest<VoicePacing>(
+            `/api/interviews/${interviewId}/voice-pacing`,
+          );
+          if (!pacing.mustEnd) {
+            hardCapWarningRoundId = undefined;
+            return;
+          }
+
+          if (hardCapWarningRoundId !== activeContext.roundId) {
+            hardCapWarningRoundId = activeContext.roundId;
+            console.warn("[voice] Round reached its hard time cap. Asking the agent to end.", {
+              interviewId,
+              roundId: activeContext.roundId,
+              round: activeContext.roundType,
+              elapsed: pacing.elapsed,
+              plannedMinutes: pacing.plannedMinutes,
+            });
+            const timeUpReply = session.generateReply({
+              instructions: TIME_UP_INSTRUCTION,
+            });
+            void timeUpReply.waitForPlayout().catch((error) =>
+              console.error("[voice] TIME_UP instruction did not finish.", error),
+            );
+            return;
+          }
+
+          console.warn("[voice] Agent did not end after TIME_UP. Forcing server handoff.", {
+            interviewId,
+            roundId: activeContext.roundId,
+            round: activeContext.roundType,
+          });
+          await forceVoiceRoundHandoff();
+        } catch (error) {
+          console.error("[voice] Pacing poll failed.", {
+            interviewId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       };
 
       const persistUniqueTurn = (
@@ -844,6 +1046,11 @@ export default defineAgent({
       await session.start({
         room: job.room,
         agent: createRoundAgent(activeContext, false),
+      });
+      void pollVoicePacing();
+      pacingTimer = setInterval(() => void pollVoicePacing(), VOICE_PACING_POLL_MS);
+      job.addShutdownCallback(async () => {
+        if (pacingTimer) clearInterval(pacingTimer);
       });
       setTimeout(() => {
         void runWorkspaceMonitor();

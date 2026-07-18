@@ -52,9 +52,14 @@ interviewsRouter.post("/", async (request, response) => {
     .status(201)
     .json(await orchestrator.createInterview(body as CreateInterviewData));
 });
-interviewsRouter.get("/:id", async (request, response) =>
-  response.json(await orchestrator.refreshInterview(request.params.id)),
-);
+interviewsRouter.get("/:id", async (request, response) => {
+  const voiceRefresh = request.query.voice === "1";
+  response.json(
+    voiceRefresh
+      ? await requireInterview(request.params.id)
+      : await orchestrator.refreshInterview(request.params.id),
+  );
+});
 interviewsRouter.post("/:id/advance-round", async (request, response) =>
   response.json(await orchestrator.advanceRound(request.params.id)),
 );
@@ -64,6 +69,10 @@ interviewsRouter.post("/:id/livekit-token", async (request, response) =>
 interviewsRouter.get("/:id/voice-context", async (request, response) => {
   requireWorkerSecret(request.header("x-onsite-agent-secret"));
   response.json(await getVoiceContext(request.params.id));
+});
+interviewsRouter.get("/:id/voice-pacing", async (request, response) => {
+  requireWorkerSecret(request.header("x-onsite-agent-secret"));
+  response.json(await orchestrator.getVoicePacing(request.params.id));
 });
 interviewsRouter.post("/:id/voice-round-started", async (request, response) => {
   requireWorkerSecret(request.header("x-onsite-agent-secret"));
