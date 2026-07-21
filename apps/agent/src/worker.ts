@@ -5,6 +5,7 @@ import * as openai from "@livekit/agents-plugin-openai";
 import { z } from "zod";
 
 const HR_AGENT_NAME = "onsite-hr";
+const WORKSPACE_TOPIC = "onsite.workspace";
 const MAX_ROOM_CONNECT_ATTEMPTS = 3;
 const ROOM_CONNECT_RETRY_DELAY_MS = 1_500;
 const VOICE_PACING_POLL_MS = 20_000;
@@ -24,6 +25,7 @@ type VoiceContext = {
   roundType: "hr" | "coding" | "system_design";
   interviewerName: string;
   candidateName: string;
+  company: string;
   problemLoaded: boolean;
   scoringDimensions: string[];
   instructions: string;
@@ -226,19 +228,21 @@ const roundLabel: Record<VoiceContext["roundType"], string> = {
   system_design: "System Design",
 };
 
-function greetingInstruction(context: VoiceContext, isHandoff: boolean) {
-  if (context.roundType === "coding") {
-    return isHandoff
-      ? `You have just taken over the Coding round. Greet ${context.candidateName} by name as ${context.interviewerName}, acknowledge the handoff, then ask them to explain their approach and edge cases before they write code.`
-      : `Begin the Coding round now. Greet ${context.candidateName} by name as ${context.interviewerName}, then ask them to explain their approach and edge cases before they write code.`;
-  }
-  return isHandoff
-    ? `You have just taken over the ${roundLabel[context.roundType]} round from another interviewer in the same interview. Greet ${context.candidateName} by name, introduce yourself as ${context.interviewerName}, acknowledge the handoff, then continue this round with one focused question.`
-    : `Begin the ${roundLabel[context.roundType]} round now. Greet ${context.candidateName} by name, introduce yourself as ${context.interviewerName}, then ask the first focused question.`;
+function greetingInstruction(context: VoiceContext, _isHandoff: boolean) {
+  return `Speak exactly this one short INTRO sentence and nothing else: "Hi ${context.candidateName}, I'm ${context.interviewerName}, I'll run your ${roundLabel[context.roundType]} round for ${context.company}." This is the only introduction for this round. Do not ask a question or mention the handoff.`;
 }
 
 function codingProblemInstruction(context: VoiceContext) {
-  return `Now call push_problem exactly once with a concise title, the full Markdown problem statement, and clean starter code. After the tool succeeds, say only: "It's on your screen. Take a minute to read it. Before you start coding, talk me through your approach and the edge cases you want to handle." Do not read, summarize, or repeat the statement aloud.`;
+  return `The one-sentence INTRO has already played. Now call push_problem exactly once.
+
+statement (Markdown): a short description, a Constraints section, then 2 or 3 Examples. Put every example in a fenced code block showing Input and Output on separate lines, so the candidate can read and copy it cleanly. Keep example inputs small and simple. Each example's Output MUST be the correct result for its Input, double check the value before you write it, a wrong example is worse than none.
+
+starterCode: real, runnable code in the language you chose (the candidate should be able to press Run immediately and see output). It must contain:
+  1. the typed function signature and a minimal scaffold body (a placeholder return is fine),
+  2. then 2 or 3 example calls at the bottom that print results, using the SAME inputs as the statement examples. For TypeScript or JavaScript use console.log(functionName(input)); for Python use print(functionName(input)). Add a short trailing comment on each showing the expected output, for example: console.log(twoSum([2,7,11,15], 9)); // expected [0,1].
+Never leave the editor with only a bare signature and no way to run it.
+
+After the tool succeeds, say only: "It's on your screen. Take a minute to read it. Before you start coding, talk me through your approach and the edge cases you want to handle." Do not read, summarize, repeat the statement, or introduce yourself again.`;
 }
 
 function capWorkspaceText(value: string, maxLength = 6_000) {
@@ -321,7 +325,7 @@ class InterviewRoundAgent extends voice.Agent {
     await this.injectWorkspace("round-start");
     if (this.context.roundType === "coding" && !this.context.problemLoaded) {
       const greeting = this.session.generateReply({
-        instructions: `Greet ${this.context.candidateName} by name and introduce yourself as ${this.context.interviewerName} in one short spoken sentence. Say you will run the Coding round and that you are pulling up a problem. Do not call a tool in this response.`,
+        instructions: greetingInstruction(this.context, this.isHandoff),
       });
       await this.markRoundStarted();
       void greeting
@@ -1063,7 +1067,39 @@ export default defineAgent({
       const roomConnectStartedAt = Date.now();
       await connectRoomWithRetry(() => job.connect());
       job.room.on("dataReceived", onWorkspaceData);
+      const requestWorkspaceSnapshot = async () => {
+        const workerParticipant = job.room.localParticipant;
+        if (!workerParticipant) {
+          console.warn("[voice] Worker joined without a local participant for workspace sync.", {
+            interviewId,
+          });
+          return;
+        }
+        try {
+          await workerParticipant.publishData(
+            new TextEncoder().encode(
+              JSON.stringify({ kind: "workspace_sync_request" }),
+            ),
+            { reliable: true, topic: WORKSPACE_TOPIC },
+          );
+          console.info("[voice] Requested a full workspace snapshot from the browser.", {
+            interviewId,
+            round: activeContext.roundType,
+          });
+        } catch (error) {
+          console.warn("[voice] Unable to request a workspace snapshot from the browser.", {
+            interviewId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
+      await requestWorkspaceSnapshot();
+      const workspaceSyncRetry = setTimeout(
+        () => void requestWorkspaceSnapshot(),
+        1_500,
+      );
       job.addShutdownCallback(async () => {
+        clearTimeout(workspaceSyncRetry);
         job.room.off("dataReceived", onWorkspaceData);
       });
       console.info("[voice] Worker joined room.", {

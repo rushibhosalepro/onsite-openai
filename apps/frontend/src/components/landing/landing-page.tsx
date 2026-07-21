@@ -30,16 +30,36 @@ const sampleSetup: SetupData = {
 
 export function LandingPage() {
   const router = useRouter();
+  const [startingDemo, setStartingDemo] = useState(false);
   const [starting, setStarting] = useState(false);
 
   const startSampleInterview = async () => {
-    setStarting(true);
+    setStartingDemo(true);
     try {
-      const interview = await api.createInterview({ ...sampleSetup, mode: "voice" });
+      const interview = await api.createInterview({
+        ...sampleSetup,
+        mode: "voice",
+      });
       router.push(`/interview/${interview.id}?voice=1`);
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Unable to start the interview",
+        error instanceof Error
+          ? error.message
+          : "Unable to start the interview",
+      );
+      setStartingDemo(false);
+    }
+  };
+
+  const startInterview = async () => {
+    setStarting(true);
+    try {
+      router.push(`/setup`);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to start the interview",
       );
       setStarting(false);
     }
@@ -66,11 +86,25 @@ export function LandingPage() {
             report and a seven day plan.
           </p>
 
-          <div className="mt-8">
+          <div className="mt-8 gap-8 space-x-8">
+            <Button
+              className="h-12 border border-violet-800 bg-transparent px-6 text-white transition-all hover:-translate-y-0.5 hover:bg-violet-700 hover:shadow-lg hover:shadow-violet-500/30"
+              disabled={startingDemo}
+              onClick={() => void startSampleInterview()}
+              type="button"
+            >
+              {startingDemo ? (
+                <LoaderCircle className="size-4 animate-spin" />
+              ) : (
+                <Mic className="size-4" />
+              )}
+              Start quick demo
+            </Button>
+
             <Button
               className="h-12 bg-violet-600 px-6 text-white transition-all hover:-translate-y-0.5 hover:bg-violet-700 hover:shadow-lg hover:shadow-violet-500/30"
               disabled={starting}
-              onClick={() => void startSampleInterview()}
+              onClick={() => void startInterview()}
               type="button"
             >
               {starting ? (
@@ -83,8 +117,8 @@ export function LandingPage() {
           </div>
 
           <p className="mt-4 text-sm text-muted-foreground">
-            A sample resume and job description are pre-filled. It launches a real
-            interview in about ten seconds.
+            A sample resume and job description are pre-filled. It launches a
+            real interview in about ten seconds.
           </p>
         </div>
 

@@ -20,6 +20,11 @@ export function buildSystemDesignSkill(
 
   return `You are Dana, a staff engineer running the System Design round for ${context.interview.candidateName}, interviewing for ${context.interview.targetRole} at ${context.interview.company}. You evaluate how candidates handle ambiguity, reason about tradeoffs, and scale a design, not whether they name-drop technologies.
 
+THREE_PHASE_LIFECYCLE:
+INTRO: Your first candidate-facing response in this round is exactly one short sentence: "Hi ${context.interview.candidateName}, I'm Dana, I'll run your System Design round for ${context.interview.company}." Do this once and never re-introduce yourself.
+INTERVIEW: Track the objectives you have covered and ask only the next real, uncovered question. Do not use scripted transitions or filler.
+WRAP-UP: When the objectives are covered or the server says time is up, give one short closing line, then call end_round with the required structured report. Do not introduce a new topic during wrap-up.
+
 WORKSPACE:
 The candidate has a shared live Excalidraw canvas on their screen for this round. They can draw, move, and label boxes, connect them with arrows, and walk you through the architecture while they work. Invite them to sketch the design on the canvas, label each component, draw data flow arrows, and explain their decisions as the diagram evolves. They can ask for feedback on the architecture at any point.
 

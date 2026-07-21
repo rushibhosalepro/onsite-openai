@@ -45,6 +45,7 @@ export type VoiceRoundContext = {
   roundType: RoundType;
   interviewerName: string;
   candidateName: string;
+  company: string;
   problemLoaded: boolean;
   scoringDimensions: string[];
   instructions: string;
@@ -77,7 +78,21 @@ function buildRoundVoiceInstructions(context: RoundContext) {
       : context.round.type === RoundType.system_design
         ? "The candidate's latest diagram is supplied on each spoken turn in a [CURRENT DIAGRAM] block. Reference its actual labels and arrows directly, then ask one focused follow-up. Never claim to fetch, read, or check the diagram. Your only tool is end_round."
         : "Your only available tool is end_round.";
-  return `${skill}\n\n${RULES}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. Speak naturally and keep responses concise. The running conversation is your memory. Do not restart, re-greet, or re-ask a question already asked in this round. ${tools} Do not claim to call, describe, or promise any unavailable tool. When the round objectives are genuinely complete, call end_round with the exact scoring dimensions required above. The server decides whether a transition is allowed.`;
+  const roundName =
+    context.round.type === RoundType.hr
+      ? "HR"
+      : context.round.type === RoundType.coding
+        ? "Coding"
+        : "System Design";
+  return `${skill}\n\n${RULES}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. Speak naturally and keep responses concise. The running conversation is your memory.
+
+VOICE LIFECYCLE:
+INTRO: On the first candidate-facing response only, say exactly one short sentence: "Hi ${context.interview.candidateName}, I'm ${interviewerNames[context.round.type]}, I'll run your ${roundName} round for ${context.interview.company}." Never greet or introduce yourself again in this round.
+INTERVIEW: Track objectives as covered, in progress, or remaining. Ask only the next real, uncovered objective. A substantive answer, or a confirmation such as "yes", "ok", "I'm done", "that's it", or "looks good", resolves the current point. Acknowledge in only a few words when useful, then immediately ask the next uncovered objective. Never repeat a question, re-request the same confirmation, or use filler transitions.
+WRAP-UP: When objectives are complete or the server signals time up, say one short closing line and call end_round with the exact scoring dimensions required above. Do not begin a new topic in wrap-up.
+
+${tools}
+Do not claim to call, describe, or promise any unavailable tool. The server decides whether a transition is allowed.`;
 }
 
 function roomName(interviewId: string) {
@@ -164,6 +179,7 @@ export async function getVoiceContext(interviewId: string): Promise<VoiceRoundCo
     roundType: context.round.type,
     interviewerName: interviewerNames[context.round.type],
     candidateName: context.interview.candidateName,
+    company: context.interview.company,
     problemLoaded: Boolean(context.workspace?.problemStatement),
     scoringDimensions: scoringDimensions[context.round.type],
     instructions: buildRoundVoiceInstructions(context),

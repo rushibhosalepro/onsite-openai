@@ -82,6 +82,8 @@ type VoiceWorkspaceUpdate =
     }
   | { kind: "canvas"; serialized: string };
 
+type VoiceWorkspaceSyncRequest = { kind: "workspace_sync_request" };
+
 function serializeCanvasForVoice(scene: unknown[]) {
   const elements = scene.filter(
     (item): item is Record<string, unknown> =>
@@ -237,6 +239,33 @@ function VoiceWorkspacePublisher({
       room.off(RoomEvent.Reconnected, publishCurrentWorkspace);
     };
   }, [publish, room]);
+
+  useEffect(() => {
+    const handleWorkspaceSyncRequest = (
+      payload: Uint8Array,
+      _participant: unknown,
+      _kind: unknown,
+      topic?: string,
+    ) => {
+      if (topic !== workspaceTopic) return;
+      try {
+        const message = JSON.parse(
+          new TextDecoder().decode(payload),
+        ) as VoiceWorkspaceSyncRequest;
+        if (message.kind !== "workspace_sync_request") return;
+        console.info("[voice] Worker requested a full workspace resync.", {
+          round: activeRoundType,
+        });
+        void publish(true);
+      } catch {
+        // Ignore unrelated room data on this topic.
+      }
+    };
+    room.on(RoomEvent.DataReceived, handleWorkspaceSyncRequest);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleWorkspaceSyncRequest);
+    };
+  }, [activeRoundType, publish, room]);
 
   useEffect(() => {
     if (update.length === 0) return;
@@ -572,9 +601,9 @@ function VoiceStage({
         : "Listening";
   const interviewerStatusDot =
     state === "speaking"
-      ? "bg-cyan-300 motion-safe:animate-pulse"
+      ? "bg-violet-400 motion-safe:animate-pulse"
       : state === "connecting"
-        ? "bg-cyan-200"
+        ? "bg-violet-300"
         : "bg-white/40";
   const stageClass = compact
     ? "flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-3"
@@ -595,7 +624,7 @@ function VoiceStage({
           <div
             className={`relative flex min-w-0 flex-col overflow-hidden rounded-3xl bg-gradient-to-b from-[#1a1c20] to-[#090a0d] transition-all ${interviewerFlex} ${
               interviewerActive
-                ? "ring-2 ring-cyan-200 [box-shadow:0_0_34px_rgb(103_232_249_/_0.3)]"
+                ? "ring-2 ring-violet-400 [box-shadow:0_0_34px_rgb(167_139_250_/_0.35)]"
                 : "ring-1 ring-white/10"
             }`}
             aria-label="Interviewer voice activity"
@@ -614,7 +643,7 @@ function VoiceStage({
                 state={state}
                 barCount={5}
                 audioTrack={audioTrack}
-                className="h-24 text-white"
+                className="h-24 text-violet-300"
               />
             </div>
 
@@ -633,7 +662,7 @@ function VoiceStage({
         <div
             className={`relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-3xl bg-gradient-to-b from-[#1a1c20] to-[#090a0d] px-4 pb-10 pt-10 transition-all ${candidateFlex} ${
               candidateActive
-              ? "ring-2 ring-cyan-200 [box-shadow:0_0_26px_rgb(103_232_249_/_0.25)]"
+              ? "ring-2 ring-violet-400 [box-shadow:0_0_26px_rgb(167_139_250_/_0.3)]"
               : "opacity-85 ring-1 ring-white/10"
           }`}
           aria-label="Candidate voice activity"
@@ -656,7 +685,7 @@ function VoiceStage({
 
           <span className="absolute inset-x-3 bottom-3 z-10 flex w-fit items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-xs font-medium text-white/90 backdrop-blur">
             <span
-              className={`size-2 rounded-full ${candidateActive ? "bg-cyan-300 motion-safe:animate-pulse" : "bg-white/40"}`}
+              className={`size-2 rounded-full ${candidateActive ? "bg-violet-400 motion-safe:animate-pulse" : "bg-white/40"}`}
             />
             {candidateActive ? "Speaking" : "Listening"}
           </span>

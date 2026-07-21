@@ -1,8 +1,83 @@
 @import "tailwindcss";
 
-@theme inline { --color-background: var(--background); --color-foreground: var(--foreground); --color-card: var(--card); --color-card-foreground: var(--card-foreground); --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground); --color-secondary: var(--secondary); --color-secondary-foreground: var(--secondary-foreground); --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground); --color-accent: var(--accent); --color-accent-foreground: var(--accent-foreground); --color-border: var(--border); --color-input: var(--input); --color-ring: var(--ring); }
-:root { --background: oklch(.995 .003 285); --foreground: oklch(.19 .03 275); --card: oklch(1 0 0); --card-foreground: oklch(.19 .03 275); --primary: oklch(.45 .2 277); --primary-foreground: oklch(.985 .005 285); --secondary: oklch(.96 .015 280); --secondary-foreground: oklch(.24 .05 275); --muted: oklch(.97 .008 280); --muted-foreground: oklch(.5 .03 275); --accent: oklch(.94 .025 278); --accent-foreground: oklch(.25 .07 275); --border: oklch(.9 .014 280); --input: oklch(.9 .014 280); --ring: oklch(.55 .19 277); }
-@media (prefers-color-scheme: dark) { :root { --background: oklch(.16 .025 275); --foreground: oklch(.96 .01 280); --card: oklch(.2 .03 275); --card-foreground: oklch(.96 .01 280); --primary: oklch(.7 .16 280); --primary-foreground: oklch(.17 .03 275); --secondary: oklch(.25 .035 275); --secondary-foreground: oklch(.95 .01 280); --muted: oklch(.24 .025 275); --muted-foreground: oklch(.72 .025 280); --accent: oklch(.29 .055 278); --accent-foreground: oklch(.96 .01 280); --border: oklch(.32 .03 275); --input: oklch(.32 .03 275); --ring: oklch(.7 .16 280); } }
-* { border-color: var(--border); }
-body { min-height: 100vh; background: var(--background); color: var(--foreground); font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
-h1, h2, h3, h4 { letter-spacing: -0.02em; }
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+:root {
+  --background: oklch(0.995 0.003 285);
+  --foreground: oklch(0.19 0.03 275);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.19 0.03 275);
+  --primary: oklch(0.45 0.2 277);
+  --primary-foreground: oklch(0.985 0.005 285);
+  --secondary: oklch(0.96 0.015 280);
+  --secondary-foreground: oklch(0.24 0.05 275);
+  --muted: oklch(0.97 0.008 280);
+  --muted-foreground: oklch(0.5 0.03 275);
+  --accent: oklch(0.94 0.025 278);
+  --accent-foreground: oklch(0.25 0.07 275);
+  --border: oklch(0.9 0.014 280);
+  --input: oklch(0.9 0.014 280);
+  --ring: oklch(0.55 0.19 277);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.16 0.025 275);
+    --foreground: oklch(0.96 0.01 280);
+    --card: oklch(0.2 0.03 275);
+    --card-foreground: oklch(0.96 0.01 280);
+    --primary: oklch(0.7 0.16 280);
+    --primary-foreground: oklch(0.17 0.03 275);
+    --secondary: oklch(0.25 0.035 275);
+    --secondary-foreground: oklch(0.95 0.01 280);
+    --muted: oklch(0.24 0.025 275);
+    --muted-foreground: oklch(0.72 0.025 280);
+    --accent: oklch(0.29 0.055 278);
+    --accent-foreground: oklch(0.96 0.01 280);
+    --border: oklch(0.32 0.03 275);
+    --input: oklch(0.32 0.03 275);
+    --ring: oklch(0.7 0.16 280);
+  }
+}
+* {
+  border-color: var(--border);
+}
+body {
+  min-height: 100vh;
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    var(--font-sans),
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: -0.02em;
+}
+
+button {
+  cursor: pointer !important;
+}
