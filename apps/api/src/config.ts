@@ -1,6 +1,6 @@
 export const config = {
   port: Number(process.env.PORT ?? 3001),
-  model: process.env.OPENAI_MODEL ?? "gpt-5.5",
+  model: process.env.OPENAI_MODEL ?? "gpt-5.6",
   openaiApiKey: process.env.OPENAI_API_KEY,
   livekitUrl: process.env.LIVEKIT_URL,
   livekitApiKey: process.env.LIVEKIT_API_KEY,
