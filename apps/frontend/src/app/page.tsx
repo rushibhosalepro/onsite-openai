@@ -1,3 +1,5 @@
-import { SetupForm } from "@/components/interview/setup-form";
+import { LandingPage } from "@/components/landing/landing-page";
 
-export default function HomePage() { return <SetupForm />; }
+export default function HomePage() {
+  return <LandingPage />;
+}

@@ -572,9 +572,9 @@ function VoiceStage({
         : "Listening";
   const interviewerStatusDot =
     state === "speaking"
-      ? "bg-emerald-500 motion-safe:animate-pulse"
+      ? "bg-cyan-300 motion-safe:animate-pulse"
       : state === "connecting"
-        ? "bg-amber-500"
+        ? "bg-cyan-200"
         : "bg-white/40";
   const stageClass = compact
     ? "flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-3"
@@ -593,9 +593,9 @@ function VoiceStage({
       <div className={stageClass}>
         <div className="relative shrink-0">
           <div
-            className={`relative flex min-w-0 flex-col overflow-hidden rounded-3xl bg-gradient-to-b from-neutral-800 to-neutral-950 transition-all ${interviewerFlex} ${
+            className={`relative flex min-w-0 flex-col overflow-hidden rounded-3xl bg-gradient-to-b from-[#1a1c20] to-[#090a0d] transition-all ${interviewerFlex} ${
               interviewerActive
-                ? "ring-2 ring-violet-500 [box-shadow:0_0_34px_rgb(139_92_246_/_0.35)]"
+                ? "ring-2 ring-cyan-200 [box-shadow:0_0_34px_rgb(103_232_249_/_0.3)]"
                 : "ring-1 ring-white/10"
             }`}
             aria-label="Interviewer voice activity"
@@ -631,9 +631,9 @@ function VoiceStage({
         </div>
 
         <div
-          className={`relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-3xl bg-gradient-to-b from-neutral-800 to-neutral-950 px-4 pb-10 pt-10 transition-all ${candidateFlex} ${
-            candidateActive
-              ? "ring-2 ring-violet-500 [box-shadow:0_0_26px_rgb(139_92_246_/_0.3)]"
+            className={`relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-3xl bg-gradient-to-b from-[#1a1c20] to-[#090a0d] px-4 pb-10 pt-10 transition-all ${candidateFlex} ${
+              candidateActive
+              ? "ring-2 ring-cyan-200 [box-shadow:0_0_26px_rgb(103_232_249_/_0.25)]"
               : "opacity-85 ring-1 ring-white/10"
           }`}
           aria-label="Candidate voice activity"
@@ -656,7 +656,7 @@ function VoiceStage({
 
           <span className="absolute inset-x-3 bottom-3 z-10 flex w-fit items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-xs font-medium text-white/90 backdrop-blur">
             <span
-              className={`size-2 rounded-full ${candidateActive ? "bg-emerald-500 motion-safe:animate-pulse" : "bg-white/40"}`}
+              className={`size-2 rounded-full ${candidateActive ? "bg-cyan-300 motion-safe:animate-pulse" : "bg-white/40"}`}
             />
             {candidateActive ? "Speaking" : "Listening"}
           </span>
@@ -1230,22 +1230,22 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
         reviewControl,
         startControl,
       }) => (
-        <main className="flex h-screen min-h-0 flex-col bg-background">
-          <nav className="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4 text-sm">
+        <main className="flex h-screen min-h-0 flex-col bg-[#07080a] text-white">
+          <nav className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#090a0d] px-4 text-sm">
             <div className="min-w-0 truncate font-medium">
               {interview.targetRole} @ {interview.company}
             </div>
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-              <Badge variant="secondary">
+              <Badge className="border border-cyan-200/20 bg-cyan-200/10 text-cyan-100 hover:bg-cyan-200/10" variant="secondary">
                 {activeRound ? roundLabel(activeRound.type) : "Complete"}
               </Badge>
-              <span className="hidden items-center gap-1 text-muted-foreground sm:flex">
+              <span className="hidden items-center gap-1 text-white/55 sm:flex">
                 <Timer className="size-3.5" />
                 {voiceRequested && !activeRound?.startedAt
                   ? "Starting..."
                   : countdown}
               </span>
-              <span className="hidden text-muted-foreground lg:inline">
+              <span className="hidden text-white/55 lg:inline">
                 Next: {nextRound ? roundLabel(nextRound.type) : "Report"}
               </span>
               {voiceConnected ? (
@@ -1284,8 +1284,8 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
                 workspaceRef={workspaceRef}
               />
               {transcriptOpen && (
-                <aside className="absolute inset-y-3 left-3 z-10 flex w-[min(22rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-lg">
-                  <div className="flex items-center justify-between border-b px-3 py-2">
+                <aside className="absolute inset-y-3 left-3 z-10 flex w-[min(22rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-lg border border-white/10 bg-[#0b0d10] shadow-lg shadow-black/40">
+                  <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
                     <p className="text-sm font-medium">Transcript</p>
                     <Button
                       size="sm"
