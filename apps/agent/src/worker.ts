@@ -9,6 +9,8 @@ const WORKSPACE_TOPIC = "onsite.workspace";
 const MAX_ROOM_CONNECT_ATTEMPTS = 3;
 const ROOM_CONNECT_RETRY_DELAY_MS = 1_500;
 const VOICE_PACING_POLL_MS = 20_000;
+const WORKSPACE_EDIT_REACT_MS = 4_500;
+const WORKSPACE_REACT_MIN_GAP_MS = 12_000;
 const TIME_UP_INSTRUCTION =
   "TIME_UP: The planned time for this round has ended. Tell the candidate clearly that time is up and you are wrapping up this round. Do not begin a new topic. You may ask at most two short final questions only if needed to complete your assessment. After those final questions, give one concise closing sentence and call end_round with the complete structured report. Do not continue interviewing beyond this wrap-up.";
 const requiredEnvironment = [
@@ -98,6 +100,17 @@ type LatestWorkspace = LatestCodeWorkspace | LatestCanvasWorkspace;
 
 type WorkspaceDataMessage =
   | {
+      kind: "workspace_snapshot";
+      code?: {
+        language: string;
+        code: string;
+        problemTitle?: string | null;
+        problemStatement?: string | null;
+        lastRun?: VoiceRunResult | null;
+      };
+      canvas?: string;
+    }
+  | {
       kind: "code";
       language: string;
       code: string;
@@ -109,7 +122,7 @@ type WorkspaceDataMessage =
   | { kind: "review_request" };
 
 function createRealtimeModel() {
-  return new openai.realtime.RealtimeModel({
+  const model = new openai.realtime.RealtimeModel({
     apiKey: requireEnv("OPENAI_REALTIME_API_KEY"),
     model: process.env.OPENAI_REALTIME_MODEL ?? "gpt-realtime-1.5",
     voice: "marin",
@@ -122,6 +135,11 @@ function createRealtimeModel() {
       interrupt_response: true,
     },
   });
+  // LiveKit 1.5.2 attempts to serialize internal agent_config_update records
+  // when an interrupted response is removed. The OpenAI Realtime adapter does
+  // not support that record type, so use our explicit workspace updates instead.
+  (model.capabilities as { midSessionChatCtxUpdate: boolean }).midSessionChatCtxUpdate = false;
+  return model;
 }
 
 function requireEnv(name: string) {
@@ -229,20 +247,25 @@ const roundLabel: Record<VoiceContext["roundType"], string> = {
 };
 
 function greetingInstruction(context: VoiceContext, _isHandoff: boolean) {
-  return `Speak exactly this one short INTRO sentence and nothing else: "Hi ${context.candidateName}, I'm ${context.interviewerName}, I'll run your ${roundLabel[context.roundType]} round for ${context.company}." This is the only introduction for this round. Do not ask a question or mention the handoff.`;
+  if (context.roundType === "coding") {
+    return `Open the Coding round in your own natural voice. In two or three short spoken sentences, greet ${context.candidateName}, say you are ${context.interviewerName} from ${context.company}, and explain the flow conversationally: you will put up a problem, want to hear their initial thinking before implementation, and they can sketch on the canvas if useful. Do not recite a template, sound like you are reading instructions, ask another question yet, mention a handoff, or introduce yourself again.`;
+  }
+  return `Give one short, warm spoken introduction in your own words: greet ${context.candidateName} by name, say you are ${context.interviewerName}, and that you will run their ${roundLabel[context.roundType]} round for ${context.company}. Keep it to a sentence or two and sound natural on a call, not scripted. This is the only introduction for this round. Do not ask a question or mention the handoff.`;
 }
 
 function codingProblemInstruction(context: VoiceContext) {
   return `The one-sentence INTRO has already played. Now call push_problem exactly once.
 
-statement (Markdown): a short description, a Constraints section, then 2 or 3 Examples. Put every example in a fenced code block showing Input and Output on separate lines, so the candidate can read and copy it cleanly. Keep example inputs small and simple. Each example's Output MUST be the correct result for its Input, double check the value before you write it, a wrong example is worse than none.
+statement (Markdown): use these headings in order: ## Problem, ## Function signature, ## Input, ## Output, ## Constraints, ## Examples. Function signature is one fenced code block in the selected language. Give 2 or 3 small examples, each with Input and Output on separate lines. Every stated output MUST be correct, double check it before you write it.
 
 starterCode: real, runnable code in the language you chose (the candidate should be able to press Run immediately and see output). It must contain:
   1. the typed function signature and a minimal scaffold body (a placeholder return is fine),
   2. then 2 or 3 example calls at the bottom that print results, using the SAME inputs as the statement examples. For TypeScript or JavaScript use console.log(functionName(input)); for Python use print(functionName(input)). Add a short trailing comment on each showing the expected output, for example: console.log(twoSum([2,7,11,15], 9)); // expected [0,1].
 Never leave the editor with only a bare signature and no way to run it.
 
-After the tool succeeds, say only: "It's on your screen. Take a minute to read it. Before you start coding, talk me through your approach and the edge cases you want to handle." Do not read, summarize, repeat the statement, or introduce yourself again.`;
+sampleTests: provide 2 to 4 candidate-visible tests. Each has a short name, a readable input description, one runnable statement that calls the function and prints only the result, and the exact expected output. Cover the main case plus at least one edge case.
+
+After the tool succeeds, give one short, natural invitation to read the problem and share their first instinct. Vary the wording. Do not read, summarize, repeat the statement, restate the interview process, or introduce yourself again.`;
 }
 
 function capWorkspaceText(value: string, maxLength = 6_000) {
@@ -271,7 +294,39 @@ function workspaceContextBlock(workspace: LatestWorkspace | undefined) {
 function parseWorkspaceDataMessage(payload: Uint8Array): WorkspaceDataMessage | null {
   try {
     const value = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
-      if (
+    if (value.kind === "workspace_snapshot") {
+      const codeValue =
+        typeof value.code === "object" && value.code !== null
+          ? (value.code as Record<string, unknown>)
+          : null;
+      const code =
+        codeValue &&
+        typeof codeValue.language === "string" &&
+        typeof codeValue.code === "string"
+          ? {
+              language: codeValue.language,
+              code: codeValue.code,
+              ...(typeof codeValue.problemTitle === "string" || codeValue.problemTitle === null
+                ? { problemTitle: codeValue.problemTitle }
+                : {}),
+              ...(typeof codeValue.problemStatement === "string" ||
+              codeValue.problemStatement === null
+                ? { problemStatement: codeValue.problemStatement }
+                : {}),
+              ...(typeof codeValue.lastRun === "object" && codeValue.lastRun !== null
+                ? { lastRun: codeValue.lastRun as VoiceRunResult }
+                : {}),
+            }
+          : undefined;
+      const canvas = typeof value.canvas === "string" ? value.canvas : undefined;
+      if (code || canvas !== undefined)
+        return {
+          kind: "workspace_snapshot",
+          ...(code ? { code } : {}),
+          ...(canvas !== undefined ? { canvas } : {}),
+        };
+    }
+    if (
       value.kind === "code" &&
       typeof value.language === "string" &&
       typeof value.code === "string"
@@ -327,6 +382,7 @@ class InterviewRoundAgent extends voice.Agent {
       const greeting = this.session.generateReply({
         instructions: greetingInstruction(this.context, this.isHandoff),
       });
+      greeting.allowInterruptions = false;
       await this.markRoundStarted();
       void greeting
         .waitForPlayout()
@@ -418,28 +474,24 @@ class InterviewRoundAgent extends voice.Agent {
 
     try {
       const realtimeContext = realtimeSession.chatCtx.copy();
-      if (this.workspaceContextItemId) {
-        realtimeContext.items = realtimeContext.items.filter(
-          (item) => item.id !== this.workspaceContextItemId,
-        );
-      }
+      realtimeContext.items = realtimeContext.items.filter(
+        (item) =>
+          item.type !== "agent_config_update" &&
+          item.id !== this.workspaceContextItemId,
+      );
       const workspaceItem = realtimeContext.addMessage({
         role: "developer",
         content: workspace,
       });
-      await realtimeSession.updateInstructions(
-        this.realtimeInstructions(workspace),
-      );
       await realtimeSession.updateChatCtx(realtimeContext);
       this.workspaceContextItemId = workspaceItem.id;
       this.lastInjectedWorkspace = workspace;
       console.info("[voice] Workspace snapshot injected into Realtime session.", {
         round: this.context.roundType,
         source,
-        itemId: workspaceItem.id,
         characters: workspace.length,
         preview: workspace.slice(0, 400),
-        instructionsUpdated: true,
+        contextUpdated: true,
       });
     } catch (error) {
       console.error("[voice] Unable to inject workspace into Realtime session.", {
@@ -472,17 +524,22 @@ export default defineAgent({
       let candidateIsSpeaking = false;
       let lastCandidateSpeechAt = Date.now();
       let workspaceMonitorInFlight = false;
-      let latestWorkspace: LatestWorkspace | undefined;
+      let latestCodeWorkspace: LatestCodeWorkspace | undefined;
       let latestCanvasWorkspace: LatestCanvasWorkspace | undefined;
       let latestWorkspaceVersion = 0;
       let lastNudgedWorkspaceVersion = 0;
       let reviewInFlight = false;
+      let editReactTimer: ReturnType<typeof setTimeout> | undefined;
+      let lastReactedVersion = 0;
+      let lastReactionAt = 0;
       let wrapUpRequestedRoundId: string | undefined;
       let hardCapWarningRoundId: string | undefined;
       let forceHandoffInFlight = false;
       let pacingTimer: ReturnType<typeof setInterval> | undefined;
       let activeRoundAgent: InterviewRoundAgent | undefined;
       const seedWorkspaceFromContext = (context: VoiceContext) => {
+        latestCodeWorkspace = undefined;
+        latestCanvasWorkspace = undefined;
         const snapshot = context.initialWorkspace;
         if (context.canvasSnapshot && context.canvasSnapshot !== "Canvas is empty.") {
           latestCanvasWorkspace = {
@@ -499,7 +556,7 @@ export default defineAgent({
         }
         if (!snapshot) return;
         if (snapshot.kind === "code" && context.roundType === "coding") {
-          latestWorkspace = {
+          latestCodeWorkspace = {
             kind: "code",
             language: snapshot.language,
             code: snapshot.code,
@@ -511,22 +568,26 @@ export default defineAgent({
           };
         }
         if (snapshot.kind === "canvas" && context.roundType === "system_design") {
-          latestWorkspace = {
+          latestCanvasWorkspace = {
             kind: "canvas",
             serialized: snapshot.serialized,
             updatedAt: Date.now(),
             version: ++latestWorkspaceVersion,
           };
         }
-        if (latestWorkspace) {
+        const seededWorkspace =
+          context.roundType === "coding"
+            ? latestCodeWorkspace
+            : latestCanvasWorkspace;
+        if (seededWorkspace) {
           console.info("[voice] Seeded workspace from persisted interview state.", {
             interviewId,
             round: context.roundType,
-            kind: latestWorkspace.kind,
+            kind: seededWorkspace.kind,
             preview:
-              latestWorkspace.kind === "canvas"
-                ? latestWorkspace.serialized.slice(0, 240)
-                : latestWorkspace.code.slice(0, 240),
+              seededWorkspace.kind === "canvas"
+                ? seededWorkspace.serialized.slice(0, 240)
+                : seededWorkspace.code.slice(0, 240),
           });
         }
       };
@@ -578,27 +639,25 @@ export default defineAgent({
       });
 
       const currentWorkspaceBlock = () => {
-        if (
-          activeContext.roundType === "coding" &&
-          latestWorkspace?.kind !== "code"
-        ) {
+        if (activeContext.roundType === "coding" && !latestCodeWorkspace) {
           console.warn("[voice] Current code workspace is unavailable.", {
             interviewId,
-            receivedKind: latestWorkspace?.kind ?? null,
+            receivedKind: null,
           });
           return null;
         }
-        if (
-          activeContext.roundType === "system_design" &&
-          latestWorkspace?.kind !== "canvas"
-        ) {
+        if (activeContext.roundType === "system_design" && !latestCanvasWorkspace) {
           console.warn("[voice] Current canvas workspace is unavailable.", {
             interviewId,
-            receivedKind: latestWorkspace?.kind ?? null,
+            receivedKind: null,
           });
           return null;
         }
-        const workspace = workspaceContextBlock(latestWorkspace);
+        const primaryWorkspace =
+          activeContext.roundType === "coding"
+            ? latestCodeWorkspace
+            : latestCanvasWorkspace;
+        const workspace = workspaceContextBlock(primaryWorkspace);
         if (!workspace) return null;
         if (
           activeContext.roundType === "coding" &&
@@ -614,6 +673,44 @@ export default defineAgent({
       };
 
       const updateLatestWorkspace = (update: WorkspaceDataMessage) => {
+        if (update.kind === "workspace_snapshot") {
+          if (activeContext.roundType === "coding" && update.code) {
+            const previous = latestCodeWorkspace;
+            latestCodeWorkspace = {
+              kind: "code",
+              language: update.code.language,
+              code: update.code.code,
+              problemTitle: update.code.problemTitle ?? previous?.problemTitle,
+              problemStatement:
+                update.code.problemStatement ?? previous?.problemStatement,
+              lastRun: update.code.lastRun ?? previous?.lastRun,
+              updatedAt: Date.now(),
+              version: ++latestWorkspaceVersion,
+            };
+          }
+          if (
+            (activeContext.roundType === "coding" ||
+              activeContext.roundType === "system_design") &&
+            update.canvas !== undefined
+          ) {
+            latestCanvasWorkspace = {
+              kind: "canvas",
+              serialized: update.canvas || "Canvas is empty.",
+              updatedAt: Date.now(),
+              version: ++latestWorkspaceVersion,
+            };
+          }
+          console.info("[voice] Combined workspace snapshot received.", {
+            interviewId,
+            round: activeContext.roundType,
+            codeLength: update.code?.code.length ?? 0,
+            codePreview: update.code?.code.slice(0, 240),
+            canvasLength: update.canvas?.length ?? 0,
+            canvasPreview: update.canvas?.slice(0, 240),
+          });
+          void activeRoundAgent?.refreshWorkspace();
+          return;
+        }
         const expectedKind =
           activeContext.roundType === "coding"
             ? null
@@ -630,14 +727,14 @@ export default defineAgent({
           return;
         }
         if (update.kind === "code") {
-          const previous = latestWorkspace?.kind === "code" ? latestWorkspace : undefined;
+          const previous = latestCodeWorkspace;
           if (
             previous?.problemStatement &&
             !update.code &&
             Date.now() - previous.updatedAt < 5_000
           )
             return;
-          latestWorkspace = {
+          latestCodeWorkspace = {
             kind: "code",
             language: update.language,
             code: update.code,
@@ -649,27 +746,9 @@ export default defineAgent({
           };
         }
         if (update.kind === "canvas") {
-          if (activeContext.roundType === "coding") {
-            latestCanvasWorkspace = {
-              kind: "canvas",
-              serialized: update.serialized || "Canvas is empty.",
-              updatedAt: Date.now(),
-              version: ++latestWorkspaceVersion,
-            };
-            console.info("[voice] Workspace update received.", {
-              interviewId,
-              round: activeContext.roundType,
-              kind: update.kind,
-              contentLength: update.serialized.length,
-              preview: update.serialized.slice(0, 240),
-            });
-            void activeRoundAgent?.refreshWorkspace();
-            return;
-          }
-          const previous = latestWorkspace?.kind === "canvas" ? latestWorkspace : undefined;
-          latestWorkspace = {
+          latestCanvasWorkspace = {
             kind: "canvas",
-            serialized: update.serialized,
+            serialized: update.serialized || "Canvas is empty.",
             updatedAt: Date.now(),
             version: ++latestWorkspaceVersion,
           };
@@ -683,6 +762,7 @@ export default defineAgent({
             preview: update.kind === "canvas" ? update.serialized.slice(0, 240) : undefined,
           });
           void activeRoundAgent?.refreshWorkspace();
+          scheduleEditReaction();
         }
       };
 
@@ -701,13 +781,12 @@ export default defineAgent({
         )
           return;
 
-        const workspace = latestWorkspace;
+        const workspace =
+          activeContext.roundType === "coding"
+            ? latestCodeWorkspace
+            : latestCanvasWorkspace;
         if (!workspace || now - workspace.updatedAt < 15_000) return;
-        if (
-          (activeContext.roundType === "coding" && workspace.kind !== "code") ||
-          (activeContext.roundType === "system_design" && workspace.kind !== "canvas") ||
-          workspace.version <= lastNudgedWorkspaceVersion
-        )
+        if (workspace.version <= lastNudgedWorkspaceVersion)
           return;
 
         workspaceMonitorInFlight = true;
@@ -730,6 +809,48 @@ export default defineAgent({
         } finally {
           workspaceMonitorInFlight = false;
         }
+      };
+
+      // Fires a short time after the candidate stops editing (debounced), so the
+      // interviewer reacts to what they actually wrote or drew without being told.
+      const reactToWorkspaceEdit = () => {
+        editReactTimer = undefined;
+        if (
+          activeContext.roundType !== "coding" &&
+          activeContext.roundType !== "system_design"
+        )
+          return;
+        if (reviewInFlight || workspaceMonitorInFlight) return;
+        if (candidateIsSpeaking || session.agentState === "speaking") return;
+        const now = Date.now();
+        if (now - lastReactionAt < WORKSPACE_REACT_MIN_GAP_MS) return;
+        const workspace =
+          activeContext.roundType === "coding"
+            ? latestCodeWorkspace
+            : latestCanvasWorkspace;
+        if (!workspace || workspace.version <= lastReactedVersion) return;
+        const snapshot = currentWorkspaceBlock();
+        if (!snapshot) return;
+        lastReactedVersion = workspace.version;
+        lastNudgedWorkspaceVersion = workspace.version;
+        lastReactionAt = now;
+        const guidance =
+          activeContext.roundType === "coding"
+            ? "React to the specific change in the code: a concrete bug you now see, a genuine improvement worth acknowledging, or one focused question about a line. Refer to the actual code. Never write or dictate the fix."
+            : "React to the specific change on the canvas: a new or changed component or connection, or a gap worth questioning. Refer to the actual shapes and labels.";
+        const reply = session.generateReply({
+          instructions: `${snapshot}\n\nThe candidate just edited their workspace and paused. If there is something genuinely worth saying about what changed, say one short, natural line about that specific change. ${guidance} Follow your interviewer rules and never give the solution. If nothing meaningful changed or this is not a good moment, stay completely silent. Do not use tools and do not acknowledge this monitoring event.`,
+        });
+        void reply
+          .waitForPlayout()
+          .catch((error) =>
+            console.error("[voice] Workspace edit reaction did not finish.", error),
+          );
+      };
+
+      const scheduleEditReaction = () => {
+        if (editReactTimer) clearTimeout(editReactTimer);
+        editReactTimer = setTimeout(reactToWorkspaceEdit, WORKSPACE_EDIT_REACT_MS);
       };
 
       const createRoundAgent: (
@@ -796,8 +917,7 @@ export default defineAgent({
               parameters: z.object({ tests: z.string().min(1).max(20_000) }),
               execute: async ({ tests }): Promise<VoiceRunResult> => {
                 try {
-                  const currentCode =
-                    latestWorkspace?.kind === "code" ? latestWorkspace : undefined;
+                  const currentCode = latestCodeWorkspace;
                   const result = await workerRequest<VoiceRunResult>(
                     `/api/interviews/${interviewId}/voice-workspace/run`,
                     {
@@ -833,13 +953,21 @@ export default defineAgent({
                 statement: z.string().min(1),
                 language: z.enum(["typescript", "javascript", "python"]),
                 starterCode: z.string().min(1),
+                sampleTests: z.array(
+                  z.object({
+                    name: z.string().min(1),
+                    input: z.string().min(1),
+                    expectedOutput: z.string().min(1),
+                    code: z.string().min(1),
+                  }),
+                ).min(2).max(4),
               }),
               execute: async (problem) => {
                 await workerRequest(`/api/interviews/${interviewId}/voice-problem`, {
                   method: "POST",
                   body: JSON.stringify({ roundId: context.roundId, ...problem }),
                 });
-                latestWorkspace = {
+                latestCodeWorkspace = {
                   kind: "code",
                   language: problem.language,
                   code: problem.starterCode,
@@ -849,7 +977,7 @@ export default defineAgent({
                   version: ++latestWorkspaceVersion,
                 };
                 await activeRoundAgent?.refreshWorkspace();
-                return "The problem is visible on screen. Give only the short instruction to read it and ask if anything is unclear.";
+                return "The problem and candidate-visible test cases are on screen. Give one short, natural line inviting the candidate to read it and talk through their first intuition, approach, and edge cases before coding.";
               },
             }),
           );
@@ -872,6 +1000,8 @@ export default defineAgent({
         activeContext = context;
         wrapUpRequestedRoundId = undefined;
         hardCapWarningRoundId = undefined;
+        if (editReactTimer) clearTimeout(editReactTimer);
+        editReactTimer = undefined;
         seedWorkspaceFromContext(context);
         session.updateAgent(createRoundAgent(context, true));
         console.info("[voice] Agent swapped to the active server round.", {
@@ -1041,7 +1171,11 @@ export default defineAgent({
         if (topic !== "onsite.workspace") return;
         const message = parseWorkspaceDataMessage(payload);
         if (!message) return;
-        if (message.kind === "code" || message.kind === "canvas") {
+        if (
+          message.kind === "code" ||
+          message.kind === "canvas" ||
+          message.kind === "workspace_snapshot"
+        ) {
           updateLatestWorkspace(message);
           return;
         }

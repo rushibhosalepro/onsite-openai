@@ -2,7 +2,17 @@
 
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import {
   useIsSpeaking,
@@ -71,16 +81,17 @@ const interviewerNameFor = (type: string | undefined) =>
 const workspaceTopic = "onsite.workspace";
 const workspaceEncoder = new TextEncoder();
 
-type VoiceWorkspaceUpdate =
-  | {
-      kind: "code";
+type VoiceWorkspaceUpdate = {
+  kind: "workspace_snapshot";
+  code?: {
       language: string;
       code: string;
       problemTitle: string | null;
       problemStatement: string | null;
       lastRun: Workspace["lastRun"];
-    }
-  | { kind: "canvas"; serialized: string };
+  };
+  canvas?: string;
+};
 
 type VoiceWorkspaceSyncRequest = { kind: "workspace_sync_request" };
 
@@ -141,19 +152,16 @@ function sameCanvasScene(left: unknown[], right: unknown[]) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function workspaceUpdatesForVoice(
+function workspaceUpdateForVoice(
   activeRoundType: "hr" | "coding" | "system_design" | undefined,
   workspace: Workspace | null,
-): VoiceWorkspaceUpdate[] {
-  if (!workspace) return [];
-  const canvas: VoiceWorkspaceUpdate = {
-    kind: "canvas",
-    serialized: serializeCanvasForVoice(workspace.canvasScene),
-  };
+): VoiceWorkspaceUpdate | null {
+  if (!workspace) return null;
+  const canvas = serializeCanvasForVoice(workspace.canvasScene);
   if (activeRoundType === "coding") {
-    return [
-      {
-        kind: "code",
+    return {
+      kind: "workspace_snapshot",
+      code: {
         language: workspace.editorLanguage,
         code: workspace.editorCode,
         problemTitle: workspace.problemTitle,
@@ -161,10 +169,11 @@ function workspaceUpdatesForVoice(
         lastRun: workspace.lastRun,
       },
       canvas,
-    ];
+    };
   }
-  if (activeRoundType === "system_design") return [canvas];
-  return [];
+  if (activeRoundType === "system_design")
+    return { kind: "workspace_snapshot", canvas };
+  return null;
 }
 
 function VoiceWorkspacePublisher({
@@ -178,50 +187,36 @@ function VoiceWorkspacePublisher({
 }) {
   const room = useRoomContext();
   const { localParticipant } = useLocalParticipant();
-  const lastPublishedPayloads = useRef(new Map<string, string>());
+  const lastPublishedPayload = useRef<string | null>(null);
   const previousRoundType = useRef(activeRoundType);
   const update = useMemo(
-    () => workspaceUpdatesForVoice(activeRoundType, workspace),
+    () => workspaceUpdateForVoice(activeRoundType, workspace),
     [activeRoundType, workspace],
   );
 
   const publish = useCallback(async (resetDedupe = false) => {
-    if (resetDedupe) lastPublishedPayloads.current.clear();
-    const nextUpdates = workspaceUpdatesForVoice(
+    if (resetDedupe) lastPublishedPayload.current = null;
+    const next = workspaceUpdateForVoice(
       activeRoundType,
       workspaceRef.current,
     );
-    if (nextUpdates.length === 0 || room.state !== ConnectionState.Connected)
+    if (!next || room.state !== ConnectionState.Connected)
       return;
     try {
-      for (const next of nextUpdates) {
-        const key = `${activeRoundType ?? "none"}:${next.kind}`;
-        const fingerprint =
-          next.kind === "code"
-            ? JSON.stringify({
-                language: next.language,
-                code: next.code,
-                problemTitle: next.problemTitle,
-                problemStatement: next.problemStatement,
-              })
-            : next.serialized;
-        if (lastPublishedPayloads.current.get(key) === fingerprint) continue;
-        await localParticipant.publishData(
-          workspaceEncoder.encode(JSON.stringify(next)),
-          { reliable: true, topic: workspaceTopic },
-        );
-        lastPublishedPayloads.current.set(key, fingerprint);
-        console.info("[voice] Published workspace update.", {
-          round: activeRoundType,
-          kind: next.kind,
-          length:
-            next.kind === "code" ? next.code.length : next.serialized.length,
-          preview:
-            next.kind === "canvas"
-              ? next.serialized.slice(0, 240)
-              : undefined,
-        });
-      }
+      const payload = JSON.stringify(next);
+      if (lastPublishedPayload.current === payload) return;
+      await localParticipant.publishData(
+        workspaceEncoder.encode(payload),
+        { reliable: true, topic: workspaceTopic },
+      );
+      lastPublishedPayload.current = payload;
+      console.info("[voice] Published combined workspace snapshot.", {
+        round: activeRoundType,
+        codeLength: next.code?.code.length ?? 0,
+        codePreview: next.code?.code.slice(0, 240),
+        canvasLength: next.canvas?.length ?? 0,
+        canvasPreview: next.canvas?.slice(0, 240),
+      });
     } catch (error) {
       console.warn("[voice] Unable to publish workspace update.", error);
     }
@@ -268,7 +263,7 @@ function VoiceWorkspacePublisher({
   }, [activeRoundType, publish, room]);
 
   useEffect(() => {
-    if (update.length === 0) return;
+    if (!update) return;
     const delay = activeRoundType === "coding" ? 750 : 1_000;
     const timer = window.setTimeout(() => void publish(), delay);
     return () => window.clearTimeout(timer);
@@ -294,7 +289,15 @@ const CanvasWorkspace = memo(
     onLiveChange: (scene: unknown[]) => void;
     onPersist: (scene: unknown[]) => void;
   }) {
-    const initialData = useRef({ elements: initialScene as never[] });
+    const initialData = useRef({
+      elements: initialScene.filter(
+        (element): element is Record<string, unknown> =>
+          typeof element === "object" &&
+          element !== null &&
+          typeof (element as { id?: unknown }).id === "string" &&
+          typeof (element as { type?: unknown }).type === "string",
+      ) as never[],
+    });
     const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const latestScene = useRef(initialScene);
     const persist = useCallback(
@@ -325,13 +328,60 @@ const CanvasWorkspace = memo(
       [],
     );
     return (
-      <ExcalidrawCanvas initialData={initialData.current} onChange={persist} />
+      <ExcalidrawCanvas
+        initialData={initialData.current}
+        onChange={persist}
+        theme="dark"
+      />
     );
   },
   (previous, next) =>
     previous.onLiveChange === next.onLiveChange &&
     previous.onPersist === next.onPersist,
 );
+
+type CanvasErrorBoundaryProps = {
+  children: ReactNode;
+  onRetry: () => void;
+};
+
+type CanvasErrorBoundaryState = { failed: boolean };
+
+class CanvasErrorBoundary extends Component<
+  CanvasErrorBoundaryProps,
+  CanvasErrorBoundaryState
+> {
+  state: CanvasErrorBoundaryState = { failed: false };
+
+  static getDerivedStateFromError(): CanvasErrorBoundaryState {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[canvas] Excalidraw failed to render.", { error, info });
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="grid h-full place-items-center gap-3 p-6 text-center text-sm text-muted-foreground">
+          <p>The canvas could not load. Your interview can continue normally.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              this.setState({ failed: false });
+              this.props.onRetry();
+            }}
+          >
+            Reload canvas
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function InterviewMessage({
   role,
@@ -856,6 +906,7 @@ function WorkspacePanel({
   testResults: SampleTestResult[] | null;
   workspace: Workspace;
 }) {
+  const [canvasInstance, setCanvasInstance] = useState(0);
   const [selectedTab, setSelectedTab] = useState(
     activeRoundType === "coding"
       ? "problem"
@@ -946,11 +997,16 @@ function WorkspacePanel({
         </TabsContent>
         <TabsContent value="canvas" className="min-h-0 flex-1">
           <div className="h-full overflow-hidden rounded-md border">
-            <CanvasWorkspace
-              initialScene={workspace.canvasScene}
-              onLiveChange={onCanvasLiveChange}
-              onPersist={onCanvasChange}
-            />
+            <CanvasErrorBoundary
+              key={canvasInstance}
+              onRetry={() => setCanvasInstance((current) => current + 1)}
+            >
+              <CanvasWorkspace
+                initialScene={workspace.canvasScene}
+                onLiveChange={onCanvasLiveChange}
+                onPersist={onCanvasChange}
+              />
+            </CanvasErrorBoundary>
           </div>
         </TabsContent>
       </Tabs>
