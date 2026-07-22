@@ -118,6 +118,7 @@ async function activateCoding(interviewId: string, hrContext: RoundContext, repo
 async function activateSystemDesign(interviewId: string, codingContext: RoundContext, report: { summary: string; strengths: string[]; concerns: string[] }) {
   const transition = await interviewRepository.completeRoundAndActivateNext({ interviewId, roundId: codingContext.round.id, report, briefing: `Coding handoff: ${report.summary}` });
   if (!transition?.nextRound || transition.nextRound.type !== RoundType.system_design) throw new ApiError(500, "Unable to activate the System Design round.");
+  await interviewRepository.updateWorkspace(interviewId, { canvasScene: [] });
   const context = await interviewRepository.getActiveRoundContext(interviewId);
   if (!context) throw new ApiError(500, "Unable to load the System Design round.");
   await startSystemDesignRound(interviewId, context);
@@ -268,6 +269,10 @@ export const orchestrator = {
     if (!transition.nextRound) {
       await orchestrator.finishInterview(interviewId);
       return { completed: true as const };
+    }
+
+    if (transition.nextRound.type === RoundType.system_design) {
+      await interviewRepository.updateWorkspace(interviewId, { canvasScene: [] });
     }
 
     const nextContext = await interviewRepository.getActiveRoundContext(interviewId);

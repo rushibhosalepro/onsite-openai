@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Component,
+  isValidElement,
   memo,
   useCallback,
   useEffect,
@@ -31,6 +32,7 @@ import {
 import {
   CheckCircle2,
   Code2,
+  Copy,
   FlaskConical,
   LoaderCircle,
   MessageSquareText,
@@ -753,7 +755,7 @@ function CodingProblemTab({
   statement: string;
 }) {
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-card">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border">
       <div className="border-b px-4 py-3">
         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           Problem
@@ -788,11 +790,7 @@ function CodingProblemTab({
                   {children}
                 </code>
               ),
-              pre: ({ children }) => (
-                <pre className="mt-3 overflow-x-auto rounded bg-muted p-3 text-xs">
-                  {children}
-                </pre>
-              ),
+              pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
             }}
           >
             {statement}
@@ -800,6 +798,55 @@ function CodingProblemTab({
         </div>
       </ScrollArea>
     </section>
+  );
+}
+
+function codeBlockText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+
+  if (Array.isArray(node)) {
+    return node.map(codeBlockText).join("");
+  }
+
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return codeBlockText(node.props.children);
+  }
+
+  return "";
+}
+
+function CopyableCodeBlock({ children }: { children: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const text = codeBlockText(children).trimEnd();
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      toast.error("Could not copy the example");
+    }
+  };
+
+  return (
+    <div className="relative mt-3 overflow-hidden rounded-md border bg-muted/50">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="absolute right-2 top-2 h-7 gap-1.5 bg-background/80 px-2 text-xs shadow-sm hover:bg-background"
+        onClick={copy}
+      >
+        <Copy className="size-3" />
+        {copied ? "Copied" : "Copy"}
+      </Button>
+      <pre className="overflow-x-auto p-4 pr-20 font-mono text-xs leading-5">
+        {children}
+      </pre>
+    </div>
   );
 }
 
@@ -907,6 +954,9 @@ function WorkspacePanel({
   workspace: Workspace;
 }) {
   const [canvasInstance, setCanvasInstance] = useState(0);
+  const canvasScene = Array.isArray(workspace.canvasScene)
+    ? workspace.canvasScene
+    : [];
   const [selectedTab, setSelectedTab] = useState(
     activeRoundType === "coding"
       ? "problem"
@@ -998,11 +1048,11 @@ function WorkspacePanel({
         <TabsContent value="canvas" className="min-h-0 flex-1">
           <div className="h-full overflow-hidden rounded-md border">
             <CanvasErrorBoundary
-              key={canvasInstance}
+              key={`${activeRoundType}-${canvasInstance}`}
               onRetry={() => setCanvasInstance((current) => current + 1)}
             >
               <CanvasWorkspace
-                initialScene={workspace.canvasScene}
+                initialScene={canvasScene}
                 onLiveChange={onCanvasLiveChange}
                 onPersist={onCanvasChange}
               />
@@ -1308,6 +1358,7 @@ export function InterviewShell({ interviewId }: { interviewId: string }) {
       disabled={!activeRound || busy}
       autoStart={voiceRequested}
       activeRoundType={activeRound?.type}
+      onRoundChanged={refreshInterview}
     >
       {({
         connected: voiceConnected,

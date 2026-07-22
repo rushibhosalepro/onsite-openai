@@ -51,18 +51,20 @@ function VoiceWave({ barClass, reduced }: { barClass: string; reduced: boolean }
   const [t, setT] = useState(0);
   useEffect(() => {
     if (reduced) return;
-    const timer = window.setInterval(() => setT((n) => n + 1), 90);
+    const timer = window.setInterval(() => setT((n) => n + 1), 140);
     return () => window.clearInterval(timer);
   }, [reduced]);
 
   return (
     <div className="flex h-28 items-center justify-center gap-2.5">
       {envelope.map((env, i) => {
-        const wave = reduced ? 0.55 : 0.5 + 0.5 * Math.sin(t * 0.6 + i * 0.95);
+        const sharedPulse = 0.54 + 0.3 * Math.sin(t * 0.42);
+        const variation = 0.1 * Math.sin(t * 0.77 + i * 1.35);
+        const wave = reduced ? 0.55 : Math.max(0.2, sharedPulse + variation);
         const height = 18 + env * wave * 84;
         return (
           <span
-            className={`w-3 rounded-full transition-[height,background-color] duration-150 ease-out ${barClass}`}
+            className={`w-3 rounded-full transition-[height,background-color] duration-220 ease-out ${barClass}`}
             key={i}
             style={{ height: Math.round(height) }}
           />

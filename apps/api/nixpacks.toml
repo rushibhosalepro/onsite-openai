@@ -1,0 +1,10 @@
+[phases.setup]
+nixPkgs = ["bun"]
+
+[phases.build]
+
+cmds = ["bunx prisma generate", "bun run build"]
+
+[start]
+
+cmd = "bun run start"

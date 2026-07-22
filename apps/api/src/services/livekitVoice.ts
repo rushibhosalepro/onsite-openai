@@ -49,9 +49,21 @@ export type VoiceRoundContext = {
   problemLoaded: boolean;
   scoringDimensions: string[];
   instructions: string;
+  designChallenge?: string;
   initialWorkspace: VoiceWorkspaceSnapshot;
   canvasSnapshot: string;
 };
+
+function systemDesignChallenge(context: RoundContext) {
+  const roleContext = `${context.interview.targetRole}\n${context.interview.jobDescription}`.toLowerCase();
+  if (roleContext.includes("frontend") || roleContext.includes("collaboration"))
+    return "Design a Replit-style collaborative coding workspace where multiple developers edit, run, and share a project in real time.";
+  if (roleContext.includes("video") || roleContext.includes("media"))
+    return "Design a YouTube-style video upload and playback platform that serves a personalized feed to a large audience.";
+  if (roleContext.includes("backend") || roleContext.includes("platform"))
+    return "Design a LeetCode-style code execution platform that safely runs candidate submissions at scale.";
+  return "Design a real-time notification platform that reliably delivers product alerts across web and mobile clients.";
+}
 
 async function getActiveVoiceContext(interviewId: string) {
   const context = await interviewRepository.getActiveRoundContext(interviewId);
@@ -84,6 +96,10 @@ function buildRoundVoiceInstructions(context: RoundContext) {
       : context.round.type === RoundType.coding
         ? "Coding"
         : "System Design";
+  const assignedDesignChallenge =
+    context.round.type === RoundType.system_design
+      ? `\n\nSYSTEM DESIGN ASSIGNMENT:\n${systemDesignChallenge(context)}\nState this exact product goal immediately after your introduction. If the introduction is interrupted, state it as the first part of your next response. Start with the product goal, then wait for clarifying questions. Do not discuss the previous Coding canvas or any UI form fields.`
+      : "";
   return `${skill}\n\n${RULES}\n\nVOICE_MODE:\nYou are conducting this round by voice in a continuing LiveKit interview. This is a live spoken conversation, so talk like a real interviewer on a call: use contractions, keep sentences short, react like a warm human, and vary your phrasing so you never sound scripted or read from a list. You speak your responses aloud. There is no chat box or send_message tool, but the Coding round does have an on-screen problem, editor, canvas, and Test cases panel. Use push_problem to populate all of them, including sampleTests. Never produce HTML. The running conversation is your memory.
 
 VOICE LIFECYCLE:
@@ -91,7 +107,7 @@ INTRO: On your first response only, greet ${context.interview.candidateName} by 
 INTERVIEW: Track objectives as covered, in progress, or remaining. Ask only the next real, uncovered objective. A substantive answer, or a confirmation such as "yes", "ok", "I'm done", "that's it", or "looks good", resolves the current point. Acknowledge in only a few words when useful, then immediately ask the next uncovered objective. Never repeat a question, re-request the same confirmation, or use filler transitions.
 WRAP-UP: When objectives are complete or the server signals time up, say one short closing line and call end_round with the exact scoring dimensions required above. Do not begin a new topic in wrap-up.
 
-${tools}
+${tools}${assignedDesignChallenge}
 Do not claim to call, describe, or promise any unavailable tool. The server decides whether a transition is allowed.`;
 }
 
@@ -183,6 +199,9 @@ export async function getVoiceContext(interviewId: string): Promise<VoiceRoundCo
     problemLoaded: Boolean(context.workspace?.problemStatement),
     scoringDimensions: scoringDimensions[context.round.type],
     instructions: buildRoundVoiceInstructions(context),
+    ...(context.round.type === RoundType.system_design
+      ? { designChallenge: systemDesignChallenge(context) }
+      : {}),
     initialWorkspace,
     canvasSnapshot:
       serializeCanvas((context.workspace?.canvasScene ?? []) as unknown[]) ||

@@ -6,6 +6,7 @@ import { z } from "zod";
 
 const HR_AGENT_NAME = "onsite-hr";
 const WORKSPACE_TOPIC = "onsite.workspace";
+const ROUND_SYNC_TOPIC = "onsite.round";
 const MAX_ROOM_CONNECT_ATTEMPTS = 3;
 const ROOM_CONNECT_RETRY_DELAY_MS = 1_500;
 const VOICE_PACING_POLL_MS = 20_000;
@@ -31,6 +32,7 @@ type VoiceContext = {
   problemLoaded: boolean;
   scoringDimensions: string[];
   instructions: string;
+  designChallenge?: string;
   canvasSnapshot: string;
   initialWorkspace:
     | {
@@ -265,7 +267,19 @@ Never leave the editor with only a bare signature and no way to run it.
 
 sampleTests: provide 2 to 4 candidate-visible tests. Each has a short name, a readable input description, one runnable statement that calls the function and prints only the result, and the exact expected output. Cover the main case plus at least one edge case.
 
-After the tool succeeds, give one short, natural invitation to read the problem and share their first instinct. Vary the wording. Do not read, summarize, repeat the statement, restate the interview process, or introduce yourself again.`;
+After the tool succeeds, say exactly: "I've put it on your screen. Take a minute to read it, then talk me through your initial approach." Do not read, summarize, solve, analyze examples, discuss the starter code, restate the interview process, or introduce yourself again. Then wait for the candidate.`;
+}
+
+function openingQuestionInstruction(context: VoiceContext) {
+  if (context.roundType === "hr") {
+    return `The introduction has already played. Ask your first HR question now. Ground it in one specific project, achievement, transition, or claim from ${context.candidateName}'s resume. Do not ask a generic "tell me about yourself" question, mention the handoff, or introduce yourself again. Ask exactly one concise question, then wait.`;
+  }
+
+  if (context.roundType === "system_design") {
+    return `The introduction has already played. Present this exact production system-design prompt now: ${context.designChallenge ?? "Design a real-time notification platform that reliably delivers product alerts across web and mobile clients."} Then stop and let the candidate ask clarifying questions. State the user-facing goal and leave requirements deliberately ambiguous. Never ask them to design a profile form, name and email fields, a static CRUD screen, or a UI component. Do not offer an architecture, mention the handoff, or introduce yourself again.`;
+  }
+
+  return "";
 }
 
 function capWorkspaceText(value: string, maxLength = 6_000) {
@@ -358,7 +372,6 @@ class InterviewRoundAgent extends voice.Agent {
   private workspaceContextItemId: string | undefined;
   private lastInjectedWorkspace: string | undefined;
   private timeIsUp = false;
-  private wrapUpResponses = 0;
 
   constructor(
     private readonly context: VoiceContext,
@@ -382,7 +395,6 @@ class InterviewRoundAgent extends voice.Agent {
       const greeting = this.session.generateReply({
         instructions: greetingInstruction(this.context, this.isHandoff),
       });
-      greeting.allowInterruptions = false;
       await this.markRoundStarted();
       void greeting
         .waitForPlayout()
@@ -400,10 +412,22 @@ class InterviewRoundAgent extends voice.Agent {
         .catch((error) => console.error("[voice] Coding setup did not finish.", error));
       return;
     }
-    this.session.generateReply({
+    const greeting = this.session.generateReply({
       instructions: greetingInstruction(this.context, this.isHandoff),
     });
     await this.markRoundStarted();
+    const opening = openingQuestionInstruction(this.context);
+    if (opening) {
+      void greeting
+        .waitForPlayout()
+        .then(() => {
+          if (greeting.interrupted) return;
+          return this.session.generateReply({ instructions: opening }).waitForPlayout();
+        })
+        .catch((error) =>
+          console.error("[voice] Round opening did not finish.", error),
+        );
+    }
   }
 
   async refreshWorkspace() {
@@ -416,25 +440,6 @@ class InterviewRoundAgent extends voice.Agent {
     if (!realtimeSession) return;
     const workspace = this.getWorkspaceBlock();
     await realtimeSession.updateInstructions(this.realtimeInstructions(workspace));
-  }
-
-  async noteAssistantResponse() {
-    if (!this.timeIsUp) return;
-    this.wrapUpResponses += 1;
-    if (this.wrapUpResponses < 2) return;
-
-    const realtimeSession = this.getActivityOrThrow().realtimeLLMSession;
-    if (!realtimeSession) return;
-    await realtimeSession.updateInstructions(
-      `${this.realtimeInstructions(this.getWorkspaceBlock())}\n\nYou have completed the allowed wrap-up responses. Do not ask another question. Call end_round now with the complete structured report.`,
-    );
-    realtimeSession.updateOptions({
-      toolChoice: { type: "function", function: { name: "end_round" } },
-    });
-    console.info("[voice] Wrap-up response limit reached. Requiring end_round.", {
-      roundId: this.context.roundId,
-      round: this.context.roundType,
-    });
   }
 
   private realtimeInstructions(workspace: string | null) {
@@ -537,6 +542,39 @@ export default defineAgent({
       let forceHandoffInFlight = false;
       let pacingTimer: ReturnType<typeof setInterval> | undefined;
       let activeRoundAgent: InterviewRoundAgent | undefined;
+      const publishVoiceState = async (
+        context: VoiceContext,
+        reason: "model" | "hard-cap" | "server-sync",
+        completed = false,
+      ) => {
+        const workerParticipant = job.room.localParticipant;
+        if (!workerParticipant) return;
+        try {
+          await workerParticipant.publishData(
+            new TextEncoder().encode(
+              JSON.stringify({
+                kind: completed ? "interview_completed" : "round_changed",
+                roundId: context.roundId,
+                roundType: context.roundType,
+                reason,
+              }),
+            ),
+            { reliable: true, topic: ROUND_SYNC_TOPIC },
+          );
+          console.info("[voice] Published round state to the browser.", {
+            interviewId,
+            roundId: context.roundId,
+            round: context.roundType,
+            reason,
+            completed,
+          });
+        } catch (error) {
+          console.warn("[voice] Unable to publish round state to the browser.", {
+            interviewId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
       const seedWorkspaceFromContext = (context: VoiceContext) => {
         latestCodeWorkspace = undefined;
         latestCanvasWorkspace = undefined;
@@ -875,6 +913,7 @@ export default defineAgent({
                   { method: "POST", body: JSON.stringify({ report }) },
                 );
                 if (transition.completed) {
+                  await publishVoiceState(activeContext, "model", true);
                   completeAfterReply = true;
                   return "The server has completed the interview. Give one concise, encouraging closing line, tell the candidate their report is ready, and do not ask another question.";
                 }
@@ -894,6 +933,7 @@ export default defineAgent({
                 wrapUpRequestedRoundId = undefined;
                 hardCapWarningRoundId = undefined;
                 seedWorkspaceFromContext(confirmedContext);
+                await publishVoiceState(confirmedContext, "model");
                 return llm.handoff({
                   agent: createRoundAgent(confirmedContext, true),
                   returns: `The server activated the ${roundLabel[confirmedContext.roundType]} round. Greet the candidate as ${confirmedContext.interviewerName} and continue with that round now.`,
@@ -977,7 +1017,7 @@ export default defineAgent({
                   version: ++latestWorkspaceVersion,
                 };
                 await activeRoundAgent?.refreshWorkspace();
-                return "The problem and candidate-visible test cases are on screen. Give one short, natural line inviting the candidate to read it and talk through their first intuition, approach, and edge cases before coding.";
+                return "The problem and candidate-visible test cases are on screen. Say exactly: 'I've put it on your screen. Take a minute to read it, then talk me through your initial approach.' Do not explain, solve, summarize, analyze examples, or discuss the starter code. Then wait for the candidate.";
               },
             }),
           );
@@ -1004,6 +1044,7 @@ export default defineAgent({
         editReactTimer = undefined;
         seedWorkspaceFromContext(context);
         session.updateAgent(createRoundAgent(context, true));
+        await publishVoiceState(context, reason);
         console.info("[voice] Agent swapped to the active server round.", {
           interviewId,
           roundId: context.roundId,
@@ -1025,6 +1066,7 @@ export default defineAgent({
             },
           );
           if (transition.completed) {
+            await publishVoiceState(timedOutContext, "hard-cap", true);
             const closing = session.generateReply({
               instructions:
                 "The server has completed the interview. Give one concise closing line and tell the candidate their report is ready.",
@@ -1080,11 +1122,48 @@ export default defineAgent({
             });
             await activeRoundAgent?.beginWrapUp();
             const timeUpReply = session.generateReply({
-              instructions: TIME_UP_INSTRUCTION,
+              instructions:
+                "The server has reached this round's planned time. Give one short, warm closing line now. Do not ask another question, do not call a tool in this response, and do not start a new topic.",
+              toolChoice: "none",
             });
-            void timeUpReply.waitForPlayout().catch((error) =>
-              console.error("[voice] TIME_UP instruction did not finish.", error),
-            );
+            void timeUpReply
+              .waitForPlayout()
+              .then(() => {
+                if (
+                  timeUpReply.interrupted ||
+                  activeContext.roundId !== wrapUpRequestedRoundId ||
+                  forceHandoffInFlight
+                )
+                  return;
+                const requestReport = (attempt = 0) => {
+                  if (
+                    activeContext.roundId !== wrapUpRequestedRoundId ||
+                    forceHandoffInFlight
+                  )
+                    return;
+                  if (
+                    candidateIsSpeaking ||
+                    session.agentState === "speaking" ||
+                    session.agentState === "thinking"
+                  ) {
+                    if (attempt < 8)
+                      setTimeout(() => requestReport(attempt + 1), 750);
+                    return;
+                  }
+                  const endRound = session.generateReply({
+                    instructions:
+                      "Your closing line has played. Call end_round now with the complete structured report. Do not say anything else and do not ask another question.",
+                    toolChoice: "required",
+                  });
+                  void endRound.waitForPlayout().catch((error) =>
+                    console.error("[voice] Automatic wrap-up did not finish.", error),
+                  );
+                };
+                setTimeout(() => requestReport(), 750);
+              })
+              .catch((error) =>
+                console.error("[voice] TIME_UP closing did not finish.", error),
+              );
             return;
           }
 
@@ -1151,14 +1230,10 @@ export default defineAgent({
         const content = event.item.textContent?.trim();
         if (!content) return;
         persistUniqueTurn(activeContext.roundId, "interviewer", content, event.createdAt);
-        void activeRoundAgent?.noteAssistantResponse().catch((error) =>
-          console.error("[voice] Unable to enforce the wrap-up response limit.", error),
-        );
       });
       session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
         if (!completeAfterReply || event.source !== "tool_response") return;
         completeAfterReply = false;
-        event.speechHandle.allowInterruptions = false;
         void event.speechHandle.waitForPlayout().finally(() => job.shutdown());
       });
 

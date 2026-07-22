@@ -4,10 +4,11 @@ import {
   LiveKitRoom,
   RoomAudioRenderer,
   useDataChannel,
+  useRoomContext,
   useTrackToggle,
   useVoiceAssistant,
 } from "@livekit/components-react";
-import { Track } from "livekit-client";
+import { RoomEvent, Track } from "livekit-client";
 import { LoaderCircle, Mic, MicOff, PhoneOff, Volume2 } from "lucide-react";
 import {
   type ReactNode,
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { api, type LiveKitToken } from "@/lib/api";
 
 const WORKSPACE_TOPIC = "onsite.workspace";
+const ROUND_SYNC_TOPIC = "onsite.round";
 const encoder = new TextEncoder();
 
 function AskForReviewButton({
@@ -96,17 +98,54 @@ function VoiceRoomControls({ onLeave }: { onLeave: () => void }) {
   );
 }
 
+function VoiceRoundSync({ onRoundChanged }: { onRoundChanged?: () => void }) {
+  const room = useRoomContext();
+
+  useEffect(() => {
+    if (!onRoundChanged) return;
+    const handleRoundSync = (
+      payload: Uint8Array,
+      _participant: unknown,
+      _kind: unknown,
+      topic?: string,
+    ) => {
+      if (topic !== ROUND_SYNC_TOPIC) return;
+      try {
+        const message = JSON.parse(new TextDecoder().decode(payload)) as {
+          kind?: unknown;
+        };
+        if (
+          message.kind !== "round_changed" &&
+          message.kind !== "interview_completed"
+        )
+          return;
+        onRoundChanged();
+      } catch {
+        // Ignore malformed voice state messages.
+      }
+    };
+    room.on(RoomEvent.DataReceived, handleRoundSync);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleRoundSync);
+    };
+  }, [onRoundChanged, room]);
+
+  return null;
+}
+
 export function VoiceSession({
   interviewId,
   disabled,
   autoStart = false,
   activeRoundType,
+  onRoundChanged,
   children,
 }: {
   interviewId: string;
   disabled?: boolean;
   autoStart?: boolean;
   activeRoundType?: "hr" | "coding" | "system_design";
+  onRoundChanged?: () => void;
   children: (state: VoiceSessionState) => ReactNode;
 }) {
   const [credentials, setCredentials] = useState<LiveKitToken | null>(null);
@@ -163,6 +202,7 @@ export function VoiceSession({
       onError={(error) => toast.error(error.message)}
     >
       <RoomAudioRenderer />
+      <VoiceRoundSync onRoundChanged={onRoundChanged} />
       {children({
         connected: true,
         controls: <VoiceRoomControls onLeave={() => setCredentials(null)} />,
