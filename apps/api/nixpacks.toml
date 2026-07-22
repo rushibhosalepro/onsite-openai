@@ -1,8 +1,10 @@
 [phases.setup]
-nixPkgs = ["bun", "nodejs_20", "pkg-config", "cairo", "pixman"]
+nixPkgs = ["bun"]
 
 [phases.build]
-cmds = ["bun run --filter=agent build"]
+
+cmds = ["bunx prisma generate", "bun run build"]
 
 [start]
+
 cmd = "bun run start"
