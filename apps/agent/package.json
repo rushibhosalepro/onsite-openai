@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/worker.ts dev",
-    "build": "bun build src/worker.ts --outdir dist --target bun --external sharp",
-    "start": "bun run dist/worker.js start",
+    "build": "tsc --noEmit",
+    "start": "tsx src/worker.ts start",
     "connect": "tsx src/worker.ts connect",
     "check-types": "tsc --noEmit"
   },
@@ -15,11 +15,11 @@
     "@livekit/agents-plugin-openai": "^1.5.0",
     "dotenv": "^17.4.2",
     "sharp": "0.34.5",
+    "tsx": "^4.20.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tsx": "^4.20.0",
     "typescript": "^5.9.2"
   },
   "engines": {
