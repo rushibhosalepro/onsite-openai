@@ -14,6 +14,7 @@
     "@livekit/agents": "^1.5.0",
     "@livekit/agents-plugin-openai": "^1.5.0",
     "dotenv": "^17.4.2",
+    "sharp": "0.34.5",
     "zod": "^4.4.3"
   },
   "devDependencies": {
