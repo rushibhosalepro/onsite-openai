@@ -1,8 +1,8 @@
 [phases.setup]
-nixPkgs = ["bun", "nodejs_20", "pkg-config", "cairo", "pixman"]
+nixPkgs = ["bun", "nodejs_20", "ffmpeg"]
 
 [phases.build]
-cmds = ["bun run --filter=agent build"]
+cmds = ["bun install --frozen-lockfile --os=linux --cpu=x64", "bun run --filter=agent build"]
 
 [start]
 cmd = "bun run start"

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/worker.ts dev",
-    "build": "bun build src/worker.ts --outdir dist --target bun",
+    "build": "bun build src/worker.ts --outdir dist --target bun --external sharp",
     "start": "bun run dist/worker.js start",
     "connect": "tsx src/worker.ts connect",
     "check-types": "tsc --noEmit"
